@@ -1,4 +1,5 @@
 User-agent: *
-Allow: /
+Disallow: /
 
-Sitemap: https://uae-desk.github.io/face-quote/sitemap.xml
+# 준비 중인 페이지입니다. 공개 시점에 Allow: / 로 바꾸고 index.html의
+# <meta name="robots"> 도 index,follow 로 되돌리면 됩니다.

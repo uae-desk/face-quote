@@ -1,17 +1,37 @@
-# 얼굴나이 랩 · 한국 시술 견적 대시보드
+# 얼굴나이 랩 · 피부과 전문의 얼굴 차트
 
-> A Korean-language browser-only web app that estimates an appearance age from a selfie and lets the visitor toggle four aesthetic treatments priced at Korean market averages, updating the projected age, the total quote and a before/after preview in place. Photos never leave the browser.
+> A Korean-language, browser-only simulator that reads a selfie, grades seven facial
+> areas, and writes a dermatologist-style consultation: what to treat first, what is
+> over-treatment right now, and which combinations work together. It then compares 14
+> aesthetic procedures with Korean market price ranges, pain, downtime and longevity,
+> and previews a before/after retouch. Photos never leave the browser.
 
 Site: https://uae-desk.github.io/face-quote/
 Language: Korean
-Publisher: an independent publisher. Not a clinic, not a broker, and not affiliated with any hospital named in Korean price references.
+Status: work in progress, not public (robots noindex). Not a clinic, not a broker,
+and not affiliated with any hospital or brand named in the price or product references.
 
 ## Page
 
-- [얼굴나이 랩 (home)](https://uae-desk.github.io/face-quote/): upload a photo; forehead/glabella, eye area, nasolabial and jaw signals are measured in the browser (HTML5 Canvas + MediaPipe Face Landmarker) and turned into an estimated appearance age with a ±3 range. Toggling 눈밑 지방재배치·개선 (avg 500,000 KRW), 이마·미간 보톡스 (80,000 KRW), 턱선·팔자 슈링크 리프팅 (150,000 KRW) and 피코토닝 3회 (300,000 KRW) updates the projected age, the summed quote and a before/after comparison. Reference simulation only, not a medical assessment; prices are Korean market averages, not any specific clinic's, and no booking or referral is offered.
+- [얼굴나이 랩 (home)](https://uae-desk.github.io/face-quote/): seven areas are measured in
+  the browser (HTML5 Canvas + MediaPipe Face Landmarker) — under-eye (dark circle, bag,
+  tear trough), forehead/glabella/crow's feet, nasolabial and mid-face volume, jawline and
+  double chin, pores and texture, pigment and tone, redness and barrier. Each area gets a
+  0–100 score, a grade, three sub-findings and a one-line physician comment. A ranked
+  "what first / what to skip" consultation is generated from those scores.
+- A before/after comparison retouches only the skin inside the face oval; eyes, eyebrows,
+  lips, nostrils, neck, clothing and background are preserved, and the original features
+  are composited back on top so their edges stay sharp.
+- 14 procedures with Korean public price ranges, pain (1–5), procedure time, downtime and
+  longevity; three one-click plans (value, balanced, full); a total dashboard; a
+  pre-consultation checklist; three home-care products with an honest "what cosmetics can
+  and cannot fix" table; and three sunscreen types.
 
 ## Notes
 
-- Treatment prices are Korean average market prices from public 2026 price lists and market surveys, shown for reference.
-- The before/after image is a simulation: the skin inside the face oval is tone-evened and locally softened, eyes, eyebrows and lips are masked out, and the lift is a small warp confined to the face.
+- Prices are ranges collected from Korean public non-covered price lists, price platforms
+  and review aggregates in November–December 2026, shown for reference — not any specific
+  clinic's price, and no booking or referral is offered.
+- The before/after image is a simulation, not a medical prediction.
+- Product links go to plain Coupang search results. No affiliate or partnership link.
 - No accounts, no uploads, no analytics calls with photo data.
