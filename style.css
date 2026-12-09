@@ -1,5 +1,5 @@
 /* ─────────────────────────────────────────────
-   얼굴나이 랩 · 피부과 전문의 얼굴 차트
+   얼굴나이 랩 · AI 얼굴 차트(참고 정보)
    브라우저 안에서만 동작하는 참고용 시뮬레이션
    ───────────────────────────────────────────── */
 :root{
@@ -226,7 +226,7 @@ canvas{display:block}
 @media (max-width:600px){.panel{padding:18px 16px;border-radius:18px}.panel-head{flex-wrap:wrap;gap:4px}}
 @media (max-width:600px){.panel-head>span{font-size:11px}}
 
-/* ── 원장 소견 ── */
+/* ── AI 리포트 ── */
 .doc-panel{background:linear-gradient(168deg,#fffdfb,#fdf7f2 60%,#fbf1ee)}
 .doc{display:grid;gap:14px}
 .doc-id{display:flex;align-items:center;gap:11px;padding-bottom:12px;border-bottom:1px solid var(--line)}
