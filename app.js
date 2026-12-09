@@ -1488,11 +1488,11 @@ function buildAfterCanvas() {
   const GAMMA = 1 / 1.11;
   const GLUT = new Float32Array(256);
   for (let v = 0; v < 256; v++) GLUT[v] = 255 * Math.pow(Math.max(4, v) / 255, GAMMA);
-  const kBright = 0.66 + 0.28 * sSkin;                      /* 밝기 */
-  const kTex  = 0.48 + 0.26 * Math.max(sSkin, A.tex);        /* 결·모공 */
+  const kBright = 0.40 + 0.54 * sSkin;                      /* 밝기 */
+  const kTex  = 0.28 + 0.46 * Math.max(sSkin, A.tex);        /* 결·모공 */
   const kSpot = 0.55 + 0.28 * sSkin;                         /* 잡티 */
   const kRedB = 0.58 + 0.32 * A.red;                         /* 국소 붉은 얼룩 */
-  const kRedT = 0.40 + 0.28 * sSkin;                         /* 전체 붉은기 */
+  const kRedT = 0.24 + 0.44 * sSkin;                         /* 전체 붉은기 */
 
   /* (1) 피부 본처리 — 밝기·결·색 */
   if (!EXP.includes('nostep1')) for (let i = 0, p = 0; i < N; i++, p += 4) {
