@@ -336,13 +336,14 @@ canvas{display:block}
 .view-chip.show{opacity:1}
 
 /* 확대 비교 */
-.zooms{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:18px}
+.zooms{display:grid;grid-template-columns:repeat(2,1fr);gap:10px;margin-top:18px}
+.zoom:nth-child(3){grid-column:1/-1}
 .zoom{margin:0;border:1px solid var(--line);border-radius:14px;overflow:hidden;background:#f7f1ea}
 .zoom canvas{width:100%;height:auto;display:block}
 .zoom figcaption{font-size:11px;font-weight:650;color:var(--ink-2);padding:7px 9px;display:flex;
   justify-content:space-between;gap:6px;background:#fffdfb;border-top:1px solid var(--line)}
 .zoom figcaption span{color:var(--muted-2);font-weight:500;font-size:10px}
-@media (max-width:700px){.zooms{grid-template-columns:1fr}}
+@media (max-width:700px){.zooms{grid-template-columns:1fr}.zoom:nth-child(3){grid-column:auto}}
 
 /* ── 플랜 ── */
 .plan-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}

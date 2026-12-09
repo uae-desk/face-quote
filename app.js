@@ -1497,7 +1497,7 @@ function drawZooms() {
   if (!S.src) return;
   const after = afterCanvas();
   const boxes = { eye: zoomBox('eye'), fore: zoomBox('fore'), jaw: zoomBox('jaw') };
-  const cwW = 360, cwH = 240;
+  const cwW = 400, cwH = 285;
   ['eye', 'fore', 'jaw'].forEach(k => {
     const cv = els['zz_' + k];
     if (!cv) return;
