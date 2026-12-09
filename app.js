@@ -616,43 +616,40 @@ function buildAfterCanvas() {
   /* 2) 피부결은 건드리지 않는다 — 얼굴 경계가 드러나지 않도록 국소 완화만 사용 */
   const rSmooth = Math.max(1.6, fw * 0.010);
 
-  /* 3) 부위별 집중 완화 (feather) */
-  const paintRoi = (r, strength, radiusK) => {
-    if (!r) return;
-    const layer = blurCopy(out, Math.max(1.2, fw * (radiusK || 0.008)));
-    maskCompose(layer, maskSoftC, softLayer);
+  /* 3) 부위별 집중 완화 — 블러는 한 번만, 강도는 부위별 마스크로 */
+  const roiMask = mkCanvas(W, H, true);
+  const rmx = roiMask.getContext('2d');
+  const addRoi = (r, strength) => {
+    if (!r || strength <= 0) return;
     const cx = (r.x0 + r.x1) / 2, cy = (r.y0 + r.y1) / 2;
     const rx = Math.max(8, (r.x1 - r.x0) * 0.78 + fw * 0.01);
     const ry = Math.max(8, (r.y1 - r.y0) * 0.80 + fw * 0.01);
-    const g = radialLayer(scratch, cx, cy, rx, ry, [
-      [0, 'rgba(255,255,255,1)'],
-      [0.58, 'rgba(255,255,255,.86)'],
-      [1, 'rgba(255,255,255,0)']
-    ]);
-    const s = softLayer.getContext('2d');
-    s.globalCompositeOperation = 'destination-in';
-    s.drawImage(g, 0, 0);
-    s.globalCompositeOperation = 'source-over';
-    ctx.save();
-    ctx.globalAlpha = strength;
-    ctx.drawImage(softLayer, 0, 0);
-    ctx.restore();
+    rmx.save();
+    rmx.translate(cx, cy);
+    rmx.scale(rx, ry);
+    const g = rmx.createRadialGradient(0, 0, 0, 0, 0, 1);
+    g.addColorStop(0, `rgba(255,255,255,${strength})`);
+    g.addColorStop(0.58, `rgba(255,255,255,${(strength * 0.86).toFixed(3)})`);
+    g.addColorStop(1, 'rgba(255,255,255,0)');
+    rmx.fillStyle = g;
+    rmx.beginPath();
+    rmx.arc(0, 0, 1, 0, Math.PI * 2);
+    rmx.fill();
+    rmx.restore();
   };
-
-  if (T.botox) {
-    paintRoi(rois.forehead, 0.46, 0.010);
-    paintRoi(rois.glabella, 0.34, 0.008);
-  }
-  if (T.eye) {
-    paintRoi(rois.crowL, 0.44, 0.008);
-    paintRoi(rois.crowR, 0.44, 0.008);
-  }
+  if (T.botox) { addRoi(rois.forehead, 0.46); addRoi(rois.glabella, 0.34); }
+  if (T.eye) { addRoi(rois.crowL, 0.44); addRoi(rois.crowR, 0.44); }
   if (T.lifting) {
-    paintRoi(rois.cheekL, 0.16, 0.008);
-    paintRoi(rois.cheekR, 0.16, 0.008);
-    paintRoi(rois.nasoL, 0.18, 0.007);
-    paintRoi(rois.nasoR, 0.18, 0.007);
+    addRoi(rois.cheekL, 0.16); addRoi(rois.cheekR, 0.16);
+    addRoi(rois.nasoL, 0.18); addRoi(rois.nasoR, 0.18);
   }
+  rmx.globalCompositeOperation = 'destination-in';
+  rmx.drawImage(maskSoftC, 0, 0);
+  rmx.globalCompositeOperation = 'source-over';
+
+  const roiBlur = blurCopy(out, Math.max(1.2, fw * 0.009));
+  maskCompose(roiBlur, roiMask, softLayer);
+  ctx.drawImage(softLayer, 0, 0);
 
   /* 4) 색 균일화 — 얼굴 경계가 드러나지 않도록 캔버스 전체에(바깥은 약하게) */
   const refSmall = blurCopy(out, Math.max(2.0, fw * 0.018));
