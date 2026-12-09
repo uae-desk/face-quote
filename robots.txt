@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://uae-desk.github.io/face-quote/sitemap.xml
