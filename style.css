@@ -670,6 +670,9 @@ canvas{display:block}
 .p-link a{color:var(--rose);font-weight:700}
 .fine-net{background:#f7f3ec;border:1px solid var(--line);border-radius:10px;padding:9px 11px}
 .fine-net b{color:var(--ink-2)}
+/* 쿠팡 파트너스 대가성 문구 — 공정위 표시광고 지침상 눈에 보이게 */
+.fine-aff{background:#fff6f4;border:1px solid #f0d9d3;border-radius:10px;padding:9px 11px;font-size:11.5px;color:#7a4a3d;line-height:1.6}
+.fine-aff b{color:#6d3f33}
 .footer-legal{font-size:10.5px;line-height:1.6;color:var(--muted-2);margin-top:8px;max-width:46em}
 
 @media (min-width:601px){
