@@ -2339,16 +2339,17 @@ function renderRoutine() {
     </article>`).join('');
 }
 
-/* 구매 링크 — 2026-12-10 실측: 네이버 쇼핑 딥링크는 로그인으로 튕기고, 쿠팡은 로그인 전·해외 IP에서 '사용권한 없음'이라 쿠팡 버튼을 뺐다 */
+/* 구매 링크 — 2026-12-10 실측: 네이버 쇼핑 딥링크는 로그인으로 튕겨 통합검색으로 바꿨고, 쿠팡은 로그인 전·해외 IP에서 '사용권한 없음'이라 '한국' 표시를 달았다 */
 function shopLinks(nameKo, nameEn) {
   const q = encodeURIComponent(nameKo), qe = encodeURIComponent(nameEn || nameKo);
   const rows = [
-    ['올리브영', 'https://www.oliveyoung.co.kr/store/search/getSearchMain.do?query=' + q],
-    ['네이버', 'https://search.naver.com/search.naver?query=' + q],
-    ['해외배송', 'https://global.oliveyoung.com/kr/search/results?query=' + qe]
+    ['올리브영', 'https://www.oliveyoung.co.kr/store/search/getSearchMain.do?query=' + q, ''],
+    ['네이버', 'https://search.naver.com/search.naver?query=' + q, ''],
+    ['쿠팡', 'https://www.coupang.com/np/search?q=' + q, '<sup>한국</sup>'],
+    ['해외배송', 'https://global.oliveyoung.com/kr/search/results?query=' + qe, '']
   ];
-  return `<div class="cmp-links">${rows.map(([t, u]) =>
-    `<a href="${u}" target="_blank" rel="noopener nofollow">${t}<span aria-hidden="true">↗</span></a>`).join('')}</div>`;
+  return `<div class="cmp-links">${rows.map(([t, u, sup]) =>
+    `<a href="${u}" target="_blank" rel="noopener nofollow"${sup ? ' title="한국에서 로그인한 상태에서만 열립니다"' : ''}>${t}${sup}</a>`).join('')}</div>`;
 }
 
 function renderGroupTabs() {
