@@ -960,10 +960,12 @@ function buildProtect(W, H, face, lm, rois) {
       const cc = centroid(pts);
       return pts.map(p => ({ x: cc.x + (p.x - cc.x) * k, y: cc.y + (p.y - cc.y) * k + (dy || 0) * fh }));
     };
-    polyPath(x, grow2(EYE_L_IDX, 1.18)); x.fill();
-    polyPath(x, grow2(EYE_R_IDX, 1.18)); x.fill();
-    polyPath(x, grow2(BROW_L_IDX, 1.16, -0.004)); x.fill();
-    polyPath(x, grow2(BROW_R_IDX, 1.16, -0.004)); x.fill();
+    /* v30: 눈·눈썹 주변 보호를 조금 줄였다. 1.18/1.16은 눈썹 아래·미간 옆까지 덮어
+       그 부분만 원본이 남아 '시커먼 얼룩'처럼 보였다. 이목구비 자체는 6단계 복원(feat)이 지킨다. */
+    polyPath(x, grow2(EYE_L_IDX, 1.09)); x.fill();
+    polyPath(x, grow2(EYE_R_IDX, 1.09)); x.fill();
+    polyPath(x, grow2(BROW_L_IDX, 1.05, -0.004)); x.fill();
+    polyPath(x, grow2(BROW_R_IDX, 1.05, -0.004)); x.fill();
     polyPath(x, grow2(LIP_IDX, 1.16, 0.003)); x.fill();
     [98, 327].forEach(i => {
       const p = P2(i);
