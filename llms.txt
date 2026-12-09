@@ -1,0 +1,17 @@
+# 얼굴나이 랩 · 한국 시술 견적 대시보드
+
+> A Korean-language browser-only web app that estimates an appearance age from a selfie and lets the visitor toggle four aesthetic treatments priced at Korean market averages, updating the projected age, the total quote and a before/after preview in place. Photos never leave the browser.
+
+Site: https://uae-desk.github.io/face-quote/
+Language: Korean
+Publisher: an independent publisher. Not a clinic, not a broker, and not affiliated with any hospital named in Korean price references.
+
+## Page
+
+- [얼굴나이 랩 (home)](https://uae-desk.github.io/face-quote/): upload a photo; forehead/glabella, eye area, nasolabial and jaw signals are measured in the browser (HTML5 Canvas + MediaPipe Face Landmarker) and turned into an estimated appearance age with a ±3 range. Toggling 눈밑 지방재배치·개선 (avg 500,000 KRW), 이마·미간 보톡스 (80,000 KRW), 턱선·팔자 슈링크 리프팅 (150,000 KRW) and 피코토닝 3회 (300,000 KRW) updates the projected age, the summed quote and a before/after comparison. Reference simulation only, not a medical assessment; prices are Korean market averages, not any specific clinic's, and no booking or referral is offered.
+
+## Notes
+
+- Treatment prices are Korean average market prices from public 2026 price lists and market surveys, shown for reference.
+- The before/after image is a simulation: the skin inside the face oval is tone-evened and locally softened, eyes, eyebrows and lips are masked out, and the lift is a small warp confined to the face.
+- No accounts, no uploads, no analytics calls with photo data.
