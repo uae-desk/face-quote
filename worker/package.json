@@ -1,0 +1,16 @@
+{
+  "name": "face-quote-ai-worker",
+  "private": true,
+  "type": "module",
+  "description": "face-quote AI 시술 시뮬레이션 프록시 (Cloudflare Workers)",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "tail": "wrangler tail",
+    "secret:google": "wrangler secret put GOOGLE_API_KEY",
+    "secret:admin": "wrangler secret put ADMIN_TOKEN"
+  },
+  "devDependencies": {
+    "wrangler": "^4.36.0"
+  }
+}
