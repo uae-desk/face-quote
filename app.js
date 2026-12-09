@@ -1272,10 +1272,10 @@ function buildAfterCanvas() {
   }
 
   /* ── 시술 조합 → 보정 강도 ── */
-  const kEven = clamp(0.42 + 0.28 * A.skin + 0.09 * A.lift + 0.06 * A.eye + 0.06 * A.volume, 0, 0.82);
-  const kBright = clamp(0.11 + 0.10 * A.skin + 0.05 * A.lift, 0, 0.26);
+  const kEven = clamp(0.46 + 0.28 * A.skin + 0.09 * A.lift + 0.06 * A.eye + 0.06 * A.volume, 0, 0.84);
+  const kBright = clamp(0.13 + 0.10 * A.skin + 0.05 * A.lift, 0, 0.28);
   const kChroma = clamp(0.48 + 0.24 * A.skin + 0.10 * A.red, 0, 0.74);
-  const kRed = clamp(0.40 + 0.34 * A.red + 0.08 * A.skin, 0, 0.78);
+  const kRed = clamp(0.44 + 0.34 * A.red + 0.08 * A.skin, 0, 0.82);
   const kSm = clamp(0.18 + 0.26 * Math.max(A.skin, A.tex, 0.5 * A.lift), 0, 0.48);
 
   /* (1) 저주파 — 그늘·다크서클·칙칙함을 걷어내고 톤을 고르게 */
@@ -1374,7 +1374,7 @@ function buildAfterCanvas() {
       const tgt = (side === 0 ? tgtL : tgtR) || tgtFallback;
       const cx = (r.x0 + r.x1) / 2;
       const cy = r.y0 + (r.y1 - r.y0) * 0.62 + fh * 0.026;
-      const rx = fw * 0.19, ry = fh * 0.105;
+      const rx = fw * 0.20, ry = fh * 0.118;
       const x0 = clamp(Math.floor(cx - rx), 0, W - 1), x1 = clamp(Math.ceil(cx + rx), 1, W);
       const y0 = clamp(Math.floor(cy - ry), 0, H - 1), y1 = clamp(Math.ceil(cy + ry * 1.3), 1, H);
       for (let y = y0; y < y1; y++) {
