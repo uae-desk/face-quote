@@ -978,6 +978,21 @@ function buildMasks(canvas, face, lm) {
         fx2.fill();
       });
       fx2.restore();
+    } else {
+      /* 간이 모드 — 비율로 눈·눈썹·입술을 잡아 원본을 되살린다(경계 유지) */
+      const px2 = (t) => face.cx + fw * (t - 0.5);
+      const py2 = (t) => face.cy + fh * (t - 0.5);
+      fx2.save();
+      fx2.fillStyle = '#fff';
+      const ell = (cx2, cy2, rx2, ry2) => {
+        fx2.beginPath(); fx2.ellipse(cx2, cy2, rx2, ry2, 0, 0, Math.PI * 2); fx2.fill();
+      };
+      ell(px2(0.34), py2(0.45), fw * 0.13, fh * 0.052);
+      ell(px2(0.66), py2(0.45), fw * 0.13, fh * 0.052);
+      ell(px2(0.34), py2(0.335), fw * 0.14, fh * 0.034);
+      ell(px2(0.66), py2(0.335), fw * 0.14, fh * 0.034);
+      ell(px2(0.5), py2(0.655), fw * 0.145, fh * 0.065);
+      fx2.restore();
     }
   }
 
@@ -1300,12 +1315,22 @@ function buildAfterCanvas() {
   Yt = clamp(Yt * 1.02 + 4, 60, 242);
   const crT = nFace ? crSum / nFace : 0, cbT = nFace ? cbSum / nFace : 0;
 
-  const modeK = mk.simple ? 0.72 : 1;   /* 간이 측정은 위치 오차가 있어 조금 약하게 */
+  const modeK = mk.simple ? 0.75 : 1;
+  /* 간이 측정은 이목구비 위치가 어긋날 수 있어, 이마·볼 안전 구역에만 보정한다 */
+  const zone = mk.simple ? (x, y) => {
+    const nx = Math.abs((x - face.cx) / (fw * 0.5));
+    const ny = (y - face.top) / fh;
+    const fore = smooth(0.02, 0.09, ny) * (1 - smooth(0.30, 0.38, ny)) * (1 - smooth(0.55, 0.78, nx));
+    const cheek = smooth(0.32, 0.46, nx) * (1 - smooth(0.92, 1.02, nx)) *
+      smooth(0.34, 0.44, ny) * (1 - smooth(0.72, 0.82, ny));
+    return Math.max(fore, cheek);
+  } : null;
   for (let i = 0; i < N; i++) {
     const m = maskA[i] / 255;
     if (m < 0.01) continue;
     const pv = protect[i];
-    const w = m * (1 - pv * 0.97) * (0.5 + 0.5 * guards[i]) * modeK;
+    let w = m * (1 - pv * 0.97) * (0.5 + 0.5 * guards[i]) * modeK;
+    if (zone) w *= zone(i % W, (i / W) | 0);
     if (w < 0.01) continue;
     const y = Y[i], yf = Yf[i], yb = Yb[i];
     if (y > 232 && Math.abs(CR[i]) < 6) continue;   /* 눈 흰자·번들거림은 건드리지 않는다 */
