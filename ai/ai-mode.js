@@ -59,7 +59,7 @@
         <b>🏥 AI 시술 시뮬레이션 <span class="ai-beta">베타</span></b>
         <span class="ai-count" data-ai-count></span>
       </div>
-      <p class="ai-desc">선택한 시술만 골라, 병원 비포·애프터처럼 <b>실제 얼굴 결과</b>를 AI로 만들어 봅니다.
+      <p class="ai-desc">선택한 시술만 골라, 실사 느낌의 <b>가상 결과 이미지</b>를 AI로 만들어 봅니다.
         기본 미리보기(즉시·무료)는 지금처럼 브라우저 안에서만 처리되고, <b>AI 생성을 누를 때만</b> 사진이 AI 제공자에게 전송됩니다.</p>
       <label class="ai-consent">
         <input type="checkbox" data-ai-consent>
@@ -70,8 +70,8 @@
         <button type="button" class="ai-toggle" data-ai-toggle hidden>AI 결과 보기</button>
       </div>
       <p class="ai-status" data-ai-status role="status"></p>
-      <p class="ai-note">AI 생성 이미지는 <b>시술 결과를 예측한 참고용 시뮬레이션</b>이며 실제 시술 결과·병원 사례가 아닙니다.
-        개인차·부작용은 전문의 상담으로 확인하세요.</p>`;
+      <p class="ai-note"><b>AI 생성 이미지</b>입니다. 시술 결과를 예측한 참고용 시뮬레이션이며 실제 시술 결과·병원 사례가 아닙니다.
+        개인차·부작용은 의료기관 상담으로 확인하세요.</p>`;
     return box;
   }
 
@@ -280,7 +280,7 @@
       btn.textContent = 'AI 결과 숨기기';
       syncClipFromPreview();
       overlay.style.display = 'block';
-      setStatus(`완료 · ${Math.round((Date.now() - t0) / 1000)}초 · ${treatments.length}개 시술 반영. 막대를 밀어 원본과 비교해 보세요.`);
+      setStatus(`완료 · ${Math.round((Date.now() - t0) / 1000)}초 · ${treatments.length}개 시술 반영. 막대를 밀어 원본과 비교해 보세요. (AI 생성 이미지)`);
     } catch (err) {
       setStatus('네트워크 오류로 AI 생성에 실패했습니다.', true);
     } finally {

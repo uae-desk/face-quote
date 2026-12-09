@@ -1,5 +1,5 @@
 /* ─────────────────────────────────────────────────────────────
-   얼굴나이 랩 · 피부과 전문의 1:1 얼굴 차트 · app.js
+   얼굴나이 랩 · AI 얼굴 차트·시세 참고 정보 · app.js
    사진은 이 파일 안에서만 처리됩니다 (서버 전송 없음).
    - 얼굴 인식: MediaPipe Face Landmarker (공개 CDN, 사진 데이터는 전송하지 않음)
    - 실패 시: 피부색 영역 기반 간이 측정으로 자동 대체
@@ -272,7 +272,7 @@ const PLANS = [
     caveat: '보톡스는 3개월 지나면 힘이 돌아옵니다. 유지하려면 1년에 3~4회로 계산해야 실제 비용이 나옵니다.'
   },
   {
-    id: 'balance', icon: '⭐', name: '전문의 추천 밸런스', sub: '가장 나이 어려 보이는 핵심 조합',
+    id: 'balance', icon: '⭐', name: '밸런스 추천', sub: '가장 나이 어려 보이는 핵심 조합',
     pick: { eye_rejuran: 'p3', botox3: 'xeomin', shurink: 'p3' },
     why: '인상을 바꾸는 건 세 곳입니다 — 눈밑 그늘, 표정 주름, 턱선. 이 셋을 건드리는 조합이 같은 돈에서 가장 크게 보입니다. 리쥬란은 4주 간격 3회라 3개월이 걸리니, 보톡스·슈링크를 먼저 시작하세요.',
     caveat: '눈밑 꺼짐이 뚜렷하면 리쥬란만으로는 부족합니다. 그 경우 눈밑 필러나 재배치로 바꿔야 합니다.'
@@ -285,77 +285,78 @@ const PLANS = [
   }
 ];
 
-/* 화장품 홈케어 3종 — 2026년 12월 공개 판매 정보 기준 */
-const HOMECARE = [
-  {
-    id: 'retinal', tag: '주름·탄력', icon: '🌙',
-    brand: '셀리맥스', name: '더 비타 A 레티날 샷 타이트닝 부스터',
-    vol: '15ml (+3ml×2 기획)', price: '정가 3만 원 · 할인 2만 원대',
-    key: '레티날 0.1% · 판테놀 · 마트릭실 · 나이아신아마이드',
-    good: '이마·미간 잔주름, 눈가·팔자 초기 주름, 피부결',
-    how: '저녁에 콩알만큼. 첫 2주는 격일, 이후 매일. 낮에는 반드시 자외선 차단.',
-    limit: '이미 깊게 파인 주름은 3~6개월 써도 “옅어짐”까지입니다. 임신·수유 중에는 쓰지 않습니다.',
-    note: '레티날은 레티놀보다 한 단계 빠르게 작용해 자극도 큽니다. 처음이라면 코스알엑스 더 레티놀 0.1 크림(2만 원대)으로 2~3개월 적응한 뒤 올리는 편이 안전합니다.'
-  },
-  {
-    id: 'vitc', tag: '잡티·톤', icon: '🍊',
-    brand: '구달', name: '청귤 비타C 나이아신아마이드 10 흔적 앰플',
-    vol: '30ml', price: '정가 3만 2천 원 · 할인 2만 2천~2만 4천 원',
-    key: '나이아신아마이드(미백) · 비타C 유도체 · 아데노신(주름)',
-    good: '잡티·기미 예방, 칙칙한 톤, 붉은 자국',
-    how: '아침 세안 후 2~3방울. 자외선 차단제를 그 위에 반드시.',
-    limit: '이미 만들어진 진피 기미를 “없애는” 건 아닙니다. 흐려지고 새로 생기는 걸 막는 쪽입니다.',
-    note: '무향료·무에탄올·무실리콘. 비타민C 농도를 밝히지 않아 순수 비타민C 세럼보다 순하지만 변화도 느립니다. 10% 나이아신아마이드는 처음엔 격일로.'
-  },
-  {
-    id: 'barrier', tag: '눈가·장벽', icon: '🧱',
-    brand: '에스트라', name: '아토베리어365 크림',
-    vol: '80ml', price: '정가 3만 3천 원 · 최저가 1만 7천 원대',
-    key: '세라마이드 캡슐 · 콜레스테롤 · 지방산 · 나이아신아마이드',
-    good: '속건조, 각질, 시술 후 예민해진 장벽, 눈가 건조',
-    how: '세안 후 3분 안에 얇게 두 번. 눈가에는 손끝에 남은 양만.',
-    limit: '홍조·열감이 주된 고민이면 진정 특화(판테놀·마데카소사이드) 제형이 맞고, 이 크림은 지질 보충 쪽입니다.',
-    note: '올리브영 크림 부문 6년 연속 1위 제품. 같은 계열에서 가성비를 보려면 일리윤 세라마이드 아토 집중크림(150ml 1만 원대)도 같은 기준을 충족합니다.'
-  }
+/* 제품 3단계 비교 — 2026-12-09~10 올리브영 공개가·판매처 표시가 확인 */
+const TIERS = [
+  { k: 'low',  label: '저가',     span: '1만 원대',    tag: '가성비 데일리' },
+  { k: 'mid',  label: '중저가',   span: '2~4만 원대',  tag: '밸런스' },
+  { k: 'high', label: '프리미엄', span: '5만 원 이상', tag: '시술 후·고성능' }
 ];
 
-/* 선크림 3종 */
-const SUNSCREENS = [
+const PGROUPS = [
+  { k: 'care', icon: '🌙', title: '홈케어 · 주름·탄력 (레티놀 계열)', sub: '같은 목적, 세 가격' },
+  { k: 'sun',  icon: '☀️', title: '자외선 차단 · 선크림', sub: '시술 후 2주가 가장 중요' }
+];
+
+const PRODUCTS = [
   {
-    id: 'drg', icon: '🧴', tag: '시술 직후 · 민감',
-    brand: '닥터지', name: '그린 마일드 업 선 플러스',
-    vol: '50ml (기획 50+20ml)', spf: 'SPF50+ / PA++++',
-    type: '무기자차 (산화아연·이산화티탄 100%)',
-    price: '정가 4만 원대 · 올리브영 기획 2만 원대(50+20ml)',
-    white: '중간 — 무기자차 중에서는 적은 편, 톤업처럼 보임',
-    feel: '차분하고 보송. 병풀·녹차. 무향에 가까움',
-    good: '레이저·리프팅 직후, 민감·트러블 피부, 임신·수유',
-    bad: '속건조가 올 수 있고 재도포 때 살짝 뻑뻑합니다. 백탁이 아예 없는 건 아닙니다',
-    why: '시술 직후 피부 장벽이 예민할 때 첫 번째로 볼 카드'
+    g: 'care', tier: 'low', id: 'cosrx-retinol',
+    brand: '코스알엑스', name: '더 레티놀 0.1 크림', vol: '20ml',
+    list: '정가 25,000원', now: '평소 18,700원', pLow: '최저 14,030원 기록', price: 18700,
+    key: '레티놀 0.1% · 판테놀 · 스쿠알란',
+    good: '레티놀을 처음 쓰는 경우, 이마·눈가 잔주름, 피부결',
+    limit: '깊게 파인 주름은 3~6개월에 “옅어짐”까지. 임신·수유 중에는 쓰지 않습니다.',
+    diff: '저가인 이유는 농도(0.1%)와 제형입니다. 자극이 적은 대신 변화가 느립니다.',
+    note: '2026-12-09 기준 올리브영 품절이었고, 재입고 때 1만 4천 원대까지 내려간 기록이 있습니다.'
   },
   {
-    id: 'roundlab', icon: '💧', tag: '촉촉 데일리',
-    brand: '라운드랩', name: '자작나무 수분 선크림',
-    vol: '50ml', spf: 'SPF50+ / PA++++',
-    type: '유기자차 (하이브리드 포뮬러)',
-    price: '정가 2만 5천 원 · 세일 1만 7천 원대',
-    white: '거의 없음',
-    feel: '에센스처럼 얇게 퍼짐. 메이크업 밀림 적음',
+    g: 'care', tier: 'mid', id: 'cellimax-retinal',
+    brand: '셀리맥스', name: '더 비타 A 레티날 샷 타이트닝 부스터', vol: '15ml 기획(+3ml×2)',
+    list: '정가 30,000원', off: '27%', now: '21,800원', pLow: '', price: 21800,
+    key: '레티날 0.1% · 판테놀 · 마트릭실 · 나이아신아마이드',
+    good: '이마·미간·눈가 초기 주름, 모공·결',
+    limit: '레티날은 레티놀보다 빠르지만 자극도 큽니다. 첫 2주는 격일. 임신·수유 중 금지.',
+    diff: '중저가인 이유는 “레티날”로 한 단계 빠른 작용 + 기획 용량입니다.',
+    note: '같은 가격대 대안: 에스트라 아토베리어365 80ml(정가 33,000 → 25,400원)는 장벽 보습용입니다.'
+  },
+  {
+    g: 'care', tier: 'high', id: 'skinceuticals-retinol',
+    brand: '스킨수티컬즈', name: '레티놀 0.3 나이트 크림', vol: '30ml',
+    list: '', now: '15만~24만 원', pLow: '', price: 150000,
+    key: '퓨어 레티놀 0.3% · 세라마이드 · 나이아신아마이드',
+    good: '레티놀에 이미 적응된 피부, 깊은 표정 주름',
+    limit: '0.3%는 초보에게 자극이 큽니다. 0.1%로 2~3개월 적응한 뒤 올리세요.',
+    diff: '프리미엄인 이유는 농도·안정화 공정·임상 데이터입니다. 성분 자체는 위 두 제품과 같습니다.',
+    note: '이 가격이면 3개월 뒤 시술 1회와 총비용을 나란히 놓고 비교해 볼 만합니다.'
+  },
+  {
+    g: 'sun', tier: 'low', id: 'roundlab-sun',
+    brand: '라운드랩', name: '자작나무 수분 선크림', vol: '50ml 기획(+크림 20ml)',
+    list: '정가 25,000원', now: '17,500원', pLow: '', price: 17500,
+    key: 'SPF50+ / PA++++ · 유기자차(하이브리드)',
     good: '건조한 피부, 매일 아침 빠르게 바르고 싶은 사람',
-    bad: '초지성은 여름에 번들거릴 수 있고, 예민한 피부는 따갑다고 느낄 수 있습니다',
-    why: '차단은 되는데 “선크림 같지 않은” 사용감이 필요할 때'
+    limit: '초지성은 여름에 번들거릴 수 있고, 예민한 피부는 따갑다고 느낄 수 있습니다.',
+    diff: '저가인 이유는 유기자차 필터와 기획 용량입니다. 백탁이 거의 없습니다.',
+    note: '같은 가격대 대안: 라운드랩 1025 독도 선크림(17,500원), 소나무 진정 시카 40ml(15,900원).'
   },
   {
-    id: 'cfc', icon: '✨', tag: '지성 · 남성 · 톤업',
-    brand: '셀퓨전씨', name: '레이저 UV 썬스크린',
-    vol: '50ml', spf: 'SPF50+ / PA++++',
-    type: '혼합자차 (유기+무기)',
-    price: '4만 원대 (판매처별 차이)',
-    white: '적음 — 자연스러운 톤업',
-    feel: '유분기 적고 보송·매트. 뻑뻑하다는 후기도 있음',
-    good: '지성·복합성, 남성, 파데프리 대용, 피부과 시술 후',
-    bad: '속건조·향·약한 눈시림 호소가 있고, 리뉴얼 후 베이스가 밀린다는 후기도 있습니다',
-    why: '번들거림 없이 톤까지 정리하고 싶을 때'
+    g: 'sun', tier: 'mid', id: 'drg-mild-up',
+    brand: '닥터지', name: '그린 마일드 업 선 플러스', vol: '50ml 기획(50+20ml)',
+    list: '정가 29,000원', off: '24%', now: '21,900원', pLow: '최저 19,710원 기록', price: 21900,
+    key: 'SPF50+ / PA++++ · 무기자차(산화아연·이산화티탄)',
+    good: '레이저·리프팅 직후, 민감·트러블 피부, 임신·수유',
+    limit: '속건조가 올 수 있고 재도포 때 살짝 뻑뻑합니다. 백탁이 아예 없는 건 아닙니다.',
+    diff: '중저가인 이유는 100% 무기자차라 시술 직후 장벽이 예민할 때 무난합니다.',
+    note: '올리브영 판매가 21,900원(정가 29,000원), 최저 19,710원 기록.'
+  },
+  {
+    g: 'sun', tier: 'high', id: 'skinceuticals-uv',
+    brand: '스킨수티컬즈', name: '피지컬 퓨전 UV 디펜스', vol: '50ml',
+    list: '정가 65,000원', now: '54,400~58,500원', pLow: '', price: 58500,
+    key: 'SPF50+ / PA++++ · 100% 미네랄(징크)',
+    good: '시술 후 예민한 피부, 톤 보정, 재도포가 잦은 사람',
+    limit: '가격이 높고, 미네랄 특유의 살짝 뜨는 느낌이 있습니다.',
+    diff: '프리미엄인 이유는 미네랄 필터 배합과 톤 보정입니다. 차단력 자체는 위 제품과 같은 SPF50+입니다.',
+    note: '차단력만 보면 2만 원대도 SPF50+입니다. 이 가격은 사용감·톤에 쓰는 돈입니다.'
   }
 ];
 
@@ -381,19 +382,20 @@ const CHECKLIST = [
   ['필러·쥬베룩은 제품명과 바이알 개봉 여부 확인', '한 바이알을 나눠 쓰면 감염→결절 위험이 커집니다.'],
   ['이벤트가 조건(첫 방문·1회 한정·VAT 별도) 확인', '두 번째 방문부터 정가로 오르는 구조가 많습니다.'],
   ['중요한 일정은 다운타임 +2주 여유 두기', '붓기·멍은 예상보다 오래갑니다. 촬영·상견례는 최소 2주.'],
-  ['담당 의료진이 피부과 전문의인지 확인', '“피부과”라는 진료과목 표기와 전문의 자격은 별개입니다.'],
+  ['담당자 자격과 표기된 과목이 같은지 확인', '“피부과”라는 간판과 담당자 자격은 별개입니다. 누가 시술하는지 물어보세요.'],
   ['임신·수유·항응고제·켈로이드 병력은 먼저 말하기', '레티노이드·필러·레이저 모두 금기가 갈립니다.'],
-  ['“오늘 결제하면 할인”은 과잉진료 신호로 보기', '다음 날 결정해도 되는지 물어보세요. 대부분 됩니다.']
+  ['“오늘 결제하면 할인”은 과잉 권유 신호로 보기', '다음 날 결정해도 되는지 물어보세요. 대부분 됩니다.']
 ];
 
 const DEBUG = /[?&]debug=1/.test(location.search);
-const EXP = DEBUG ? (new URLSearchParams(location.search).get('exp') || '').split(',') : [];  /* 진단용 스위치(debug일 때만) */
+const EXP = DEBUG ? (new URLSearchParams(location.search).get('exp') || '').split(',') : [];  /* 점검용 스위치(debug일 때만) */
 const els = {};
 const S = {
   src: null, face: null, rois: null, masks: null, metrics: null, scores: null,
   baseAge: 0, toggles: {}, picks: {}, cat: 'all', open: {},
   actualAge: null, mode: 'mesh', afterCache: null, afterKey: '',
-  clip: 0, busy: false, sample: false, lm: null, plan: null
+  clip: 0, busy: false, sample: false, lm: null, plan: null,
+  cart: { care: null, sun: null }, tier: 'all'
 };
 
 /* ── util ── */
@@ -1862,7 +1864,7 @@ function animateClip(to) {
   requestAnimationFrame(step);
 }
 
-/* ── 8. 진단 텍스트 ── */
+/* ── 8. 항목 해설 텍스트 ── */
 const GRADE = (s) => s >= 88 ? ['A+', '양호'] : s >= 78 ? ['A', '양호'] : s >= 68 ? ['B+', '경도'] : s >= 58 ? ['B', '경도'] : s >= 46 ? ['C+', '중등도'] : s >= 34 ? ['C', '중등도'] : ['D', '뚜렷'];
 
 const AREA_TEXT = {
@@ -1972,7 +1974,7 @@ function areaFinding(key, score) {
   return T.g[T.g.length - 1][1];
 }
 
-/* 원장 종합 소견 */
+/* 종합 분석 문장 */
 function buildChart() {
   const rows = AREAS.map(a => ({ ...a, score: Math.round(S.scores[a.key]) }));
   const rank = [...rows].sort((a, b) => a.score - b.score);
@@ -1991,10 +1993,10 @@ function buildChart() {
   if (structural.length) {
     paras.push(`한 가지 분명히 말씀드리면, <b>${structural.join('·')}</b>은 표피 시술로 바뀌는 항목이 아닙니다. 토닝을 백 번 받아도 꺼진 자리는 안 채워지고, 처진 살은 안 올라갑니다. 여기는 리프팅·볼륨·재배치처럼 <b>구조를 건드리는 쪽</b>으로 가야 하고, 피부결·색소는 그다음에 얹는 겁니다. 순서를 바꾸면 같은 돈으로 절반의 결과만 얻습니다.`);
   } else {
-    paras.push(`구조적으로 크게 무너진 부위는 없습니다. 이럴 때는 비싼 리프팅보다 <b>톤·결 정리와 표정 주름</b>이 체감이 큽니다. 지금 단계에서 울쎄라·실리프팅을 권하는 곳이 있으면, 그건 님 상태가 아니라 원장님 매출 사정일 가능성을 의심해 보세요.`);
+    paras.push(`구조적으로 크게 무너진 부위는 없습니다. 이럴 때는 비싼 리프팅보다 <b>톤·결 정리와 표정 주름</b>이 체감이 큽니다. 지금 단계에서 울쎄라·실리프팅을 권하는 곳이 있으면, 그게 님 상태 때문인지 다른 사정인지 한 번 더 물어보세요.`);
   }
 
-  /* 과잉진료 차단 */
+  /* 과잉 권유 차단 */
   const high = rows.filter(r => r.score >= 76).sort((a, b) => b.score - a.score);
   if (high.length) {
     const h = high[0];
@@ -2019,7 +2021,7 @@ function buildChart() {
     paras.push(`조합을 고르실 때 기준은 “같은 층을 두 번 건드리지 않는 것”입니다. 보톡스(근육)·필러(볼륨)·리프팅(근막)·토닝(색소)은 층이 달라 같은 날 가능하고, 리프팅끼리·레이저끼리 겹치면 붓기와 자극이 두 배가 됩니다.`);
   }
 
-  paras.push(`기대치는 솔직하게 말씀드립니다. 지금 상태에서 우선순위 두 개를 제대로 하면 <b>외관 나이 −4~−7세</b> 정도가 현실적입니다. 사진 시뮬레이션은 그 변화를 과장해서 보여주는 도구이지, 결과 보장이 아닙니다. 그리고 어떤 시술을 하든 <b>자외선 차단을 안 하면 3개월 안에 되돌아갑니다</b> — 이건 협박이 아니라 색소 시술의 실제 재발률입니다.`);
+  paras.push(`기대치는 솔직하게 말씀드립니다. 지금 상태에서 우선순위 두 개를 제대로 하면 <b>외관 나이 −4~−7세</b> 정도가 현실적입니다. 사진 시뮬레이션은 그 변화를 과장해서 보여주는 도구이지, 결과 보장이 아닙니다. 그리고 어떤 시술을 하든 <b>자외선 차단을 안 하면 3개월 안에 되돌아가기 쉽습니다</b> — 색소 시술에서 흔히 겪는 일이고, 그래서 시술 후 관리에서 차단을 먼저 말합니다.`);
 
   const rx = [
     { n: '01', t: `1순위 · ${worst.name}`, d: `${worst.score}점. ${shortRx(worst.key)}` },
@@ -2197,7 +2199,7 @@ function renderTreats() {
             <div><dt>권장 주기</dt><dd>${t.cycle}</dd></div>
           </dl>
           <p class="tx-why"><b>이 부위에 왜</b> ${t.why}</p>
-          <p class="tx-fact"><b>⚠ 전문의 팩트체크</b> ${t.fact}</p>
+          <p class="tx-fact"><b>⚠ 팩트체크</b> ${t.fact}</p>
           <div class="tx-actions">
             <button type="button" class="mini-btn" data-preview="${t.key}">이 시술만 미리보기</button>
             <button type="button" class="mini-btn" data-pick="${t.key}">${on ? '선택 해제' : '이 시술 선택'}</button>
@@ -2326,7 +2328,7 @@ function renderRoutine() {
   if (weak.includes('wrinkle')) cards.push(['PM', '레티날은 격일부터', '저녁 콩알만큼. 첫 2주는 격일, 이후 매일. 낮에는 반드시 자외선 차단. 임신·수유 중 금지.']);
   if (weak.includes('tone')) cards.push(['AM', '비타민C + 나이아신아마이드', '아침 세안 후 2~3방울. 잡티가 새로 생기는 걸 막는 쪽이라 꾸준함이 핵심입니다.']);
   if (weak.includes('pore')) cards.push(['PM', '모공은 결부터', '나이아신아마이드·저농도 레티노이드로 결을 세우고, 피지는 살리실산으로 주 2회만.']);
-  if (weak.includes('redness')) cards.push(['PM', '장벽이 먼저', '붉은기가 있으면 기능성 성분을 줄이고 세라마이드 크림으로 4주. 그래도 남으면 진료.']);
+  if (weak.includes('redness')) cards.push(['PM', '장벽이 먼저', '붉은기가 있으면 기능성 성분을 줄이고 세라마이드 크림으로 4주. 그래도 남으면 의료기관 상담.']);
   if (weak.includes('jaw') || weak.includes('cheek')) cards.push(['LIFE', '나트륨·수면·자세', '짠 음식과 늦은 음주는 다음 날 눈밑·턱밑 붓기로 나타납니다. 7시간 수면이 가장 값싼 리프팅입니다.']);
   cards.push(['LIFE', '눈 비비지 않기', '색소형 다크서클의 흔한 원인입니다. 알레르기·건조로 비비게 되면 원인부터 잡으세요.']);
 
@@ -2337,53 +2339,100 @@ function renderRoutine() {
     </article>`).join('');
 }
 
-function cpLink(name) {
-  return 'https://www.coupang.com/np/search?q=' + encodeURIComponent(name);
+function shopLinks(q) {
+  const enc = encodeURIComponent(q);
+  const rows = [
+    ['쿠팡', 'https://www.coupang.com/np/search?q=' + enc],
+    ['네이버', 'https://search.shopping.naver.com/search/all?query=' + enc],
+    ['올리브영', 'https://www.oliveyoung.co.kr/store/search/getSearchMain.do?query=' + enc],
+    ['해외배송', 'https://global.oliveyoung.com/kr/search/results?query=' + enc]
+  ];
+  return `<div class="plinks">${rows.map(([t, u]) =>
+    `<a href="${u}" target="_blank" rel="noopener nofollow">${t} <span aria-hidden="true">↗</span></a>`).join('')}</div>`;
 }
 
-function renderHomecare() {
-  els.homeList.innerHTML = HOMECARE.map(h => `
-    <article class="care">
-      <div class="care-top">
-        <span class="care-ic">${h.icon}</span>
-        <span class="care-tag">${h.tag}</span>
-      </div>
-      <b class="care-name">${h.brand} ${h.name}</b>
-      <p class="care-meta">${h.vol} · ${h.price}</p>
-      <p class="care-key"><span>핵심 성분</span>${h.key}</p>
-      <dl class="care-dl">
-        <div><dt>맞는 고민</dt><dd>${h.good}</dd></div>
-        <div><dt>쓰는 법</dt><dd>${h.how}</dd></div>
-        <div><dt>한계</dt><dd>${h.limit}</dd></div>
-      </dl>
-      <p class="care-note">${h.note}</p>
-      <a class="cp-btn" href="${cpLink(h.brand + ' ' + h.name)}" target="_blank" rel="noopener nofollow">쿠팡에서 보기 <span aria-hidden="true">↗</span></a>
-    </article>`).join('');
-
-  els.homeLimits.innerHTML = HOME_LIMITS.map(([k, v, s]) => `
-    <li data-s="${s}"><b>${k}</b><span>${v}</span><i>${s === 'ok' ? '가능' : s === 'part' ? '부분적' : '어려움'}</i></li>`).join('');
+function renderTierTabs() {
+  const tabs = [{ k: 'all', label: '전체' },
+    ...TIERS.map(t => ({ k: t.k, label: t.label, title: t.span }))];
+  els.tierTabs.innerHTML = tabs.map(t =>
+    `<button type="button" role="tab" data-tier="${t.k}" title="${t.title || ''}" aria-selected="${S.tier === t.k}">${t.label}</button>`).join('');
 }
 
-function renderSun() {
-  els.sunList.innerHTML = SUNSCREENS.map(s => `
-    <article class="sun">
-      <div class="sun-top">
-        <span class="sun-ic">${s.icon}</span>
-        <span class="sun-tag">${s.tag}</span>
-      </div>
-      <b class="sun-name">${s.brand} ${s.name}</b>
-      <p class="sun-meta">${s.vol} · ${s.spf}</p>
-      <p class="sun-price">${s.price}</p>
-      <dl class="sun-dl">
-        <div><dt>자차 타입</dt><dd>${s.type}</dd></div>
-        <div><dt>백탁</dt><dd>${s.white}</dd></div>
-        <div><dt>사용감</dt><dd>${s.feel}</dd></div>
-        <div><dt>추천</dt><dd>${s.good}</dd></div>
-        <div><dt>아쉬운 점</dt><dd>${s.bad}</dd></div>
-      </dl>
-      <p class="sun-why">${s.why}</p>
-      <a class="cp-btn" href="${cpLink(s.brand + ' ' + s.name)}" target="_blank" rel="noopener nofollow">쿠팡에서 가격 보기 <span aria-hidden="true">↗</span></a>
-    </article>`).join('');
+function renderProducts() {
+  renderTierTabs();
+  const view = TIERS.filter(t => S.tier === 'all' || t.k === S.tier);
+  els.productGroups.innerHTML = PGROUPS.map(g => {
+    const cards = view.map(t => {
+      const p = PRODUCTS.find(x => x.g === g.k && x.tier === t.k);
+      if (!p) return '';
+      const on = S.cart[g.k] === p.id;
+      return `<article class="pcard${on ? ' is-pick' : ''}">
+        <div class="pcard-top">
+          <span class="tier-badge t-${t.k}">${t.label} · ${t.span}</span>
+          <span class="pcard-tag">${t.tag}</span>
+        </div>
+        <b class="pcard-name">${p.brand} ${p.name}</b>
+        <p class="pcard-vol">${p.vol}</p>
+        <p class="pcard-price"><b>${p.now}</b>${p.list ? `<span>${p.list}</span>` : ''}${p.off ? `<em class="pcard-off">${p.off}</em>` : ''}</p>
+        ${p.pLow ? `<p class="pcard-lowish">${p.pLow}</p>` : ''}
+        <dl class="pcard-dl">
+          <div><dt>핵심</dt><dd>${p.key}</dd></div>
+          <div><dt>맞는 경우</dt><dd>${p.good}</dd></div>
+          <div><dt>한계</dt><dd>${p.limit}</dd></div>
+          <div><dt>가격 차이</dt><dd>${p.diff}</dd></div>
+        </dl>
+        <p class="pcard-note">${p.note}</p>
+        ${shopLinks(p.brand + ' ' + p.name)}
+        <button type="button" class="pick-btn${on ? ' is-on' : ''}" data-pick="${p.id}">${on ? '선택됨 ✓' : '이걸로 선택'}</button>
+      </article>`;
+    }).join('');
+    return `<div class="pgroup">
+      <h4 class="pgroup-h"><span>${g.icon}</span>${g.title}<small>${g.sub}</small></h4>
+      <div class="pgroup-grid n-${view.length}">${cards}</div>
+    </div>`;
+  }).join('');
+  renderPickBar();
+}
+
+function renderPickBar() {
+  const picked = PGROUPS.map(g => ({ g, p: PRODUCTS.find(x => x.id === S.cart[g.k]) })).filter(x => x.p);
+  if (!picked.length) { els.pickBar.hidden = true; els.pickBar.innerHTML = ''; return; }
+  const total = picked.reduce((s2, x) => s2 + (x.p.price || 0), 0);
+  els.pickBar.hidden = false;
+  els.pickBar.innerHTML = `
+    <div class="pickbar-row">
+      <b>내 선택</b>
+      ${picked.map(x => `<span>${x.g.icon} ${x.p.brand} ${x.p.name} <i>${x.p.now}</i></span>`).join('')}
+    </div>
+    <div class="pickbar-sum"><span>합계</span><strong>${fmt(total / 10000)}만 원</strong>
+      <button type="button" id="pickClear">선택 초기화</button></div>`;
+}
+
+function bindProducts() {
+  els.tierTabs.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-tier]');
+    if (!b) return;
+    S.tier = b.dataset.tier;
+    renderProducts();
+  });
+  els.productGroups.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-pick]');
+    if (!b) return;
+    const p = PRODUCTS.find(x => x.id === b.dataset.pick);
+    if (!p) return;
+    S.cart[p.g] = S.cart[p.g] === p.id ? null : p.id;
+    renderProducts();
+  });
+  els.pickBar.addEventListener('click', (e) => {
+    if (e.target.id !== 'pickClear') return;
+    S.cart = { care: null, sun: null };
+    renderProducts();
+  });
+}
+
+function renderHomeLimits() {
+  els.homeLimits.innerHTML = HOME_LIMITS.map(([k, v, st]) =>
+    `<li data-s="${st}"><b>${k}</b><span>${v}</span><i>${st === 'ok' ? '가능' : st === 'part' ? '부분적' : '어려움'}</i></li>`).join('');
 }
 
 function renderPriceTable() {
@@ -2406,7 +2455,7 @@ function buildCard() {
   ctx.fillStyle = '#a95a72'; ctx.font = `700 26px ${FONT}`;
   ctx.fillText('얼굴나이 랩', 68, 92);
   ctx.fillStyle = '#938a8f'; ctx.font = `600 19px ${FONT}`;
-  ctx.fillText('피부과 전문의 시점 얼굴 차트 · DERM CHART', 68, 124);
+  ctx.fillText('AI 얼굴 차트 · DERM CHART', 68, 124);
 
   const crop = faceCrop(S.src, S.face, 960 / 600);
   ctx.save(); roundRect(ctx, 60, 156, 960, 600, 34); ctx.clip();
@@ -2491,7 +2540,7 @@ async function shareResult() {
     const file = new File([blob], '얼굴차트-견적-리포트.png', { type: 'image/png' });
     const text = `내 외관 나이 ${S.baseAge}세 · 선택 조합 시 ${careAge()}세 · 1회 기준 ${fmt(totalPrice())}만 원`;
     if (navigator.canShare && navigator.canShare({ files: [file] })) {
-      await navigator.share({ files: [file], title: '얼굴나이 랩 · 전문의 시점 얼굴 차트', text });
+      await navigator.share({ files: [file], title: '얼굴나이 랩 · AI 얼굴 차트', text });
       els.saveNote.textContent = '공유 창을 열었습니다.';
       return;
     }
@@ -2601,8 +2650,8 @@ async function analyze(img, opts = {}) {
   renderDashboard();
   renderTotals();
   renderRoutine();
-  renderHomecare();
-  renderSun();
+  renderHomeLimits();
+  renderProducts();
   renderPriceTable();
   renderChecks();
   showStage('result');
@@ -2700,9 +2749,10 @@ function bind() {
   els.totals = id('totals');
   els.planNote = id('planNote');
   els.checks = id('checks');
-  els.homeList = id('homeList');
   els.homeLimits = id('homeLimits');
-  els.sunList = id('sunList');
+  els.tierTabs = id('tierTabs');
+  els.pickBar = id('pickBar');
+  els.productGroups = id('productGroups');
   els.zz_eye = id('zz-eye');
   els.zz_fore = id('zz-fore');
   els.zz_jaw = id('zz-jaw');
@@ -2771,6 +2821,7 @@ function bind() {
   id('actualAge').addEventListener('keydown', (e) => { if (e.key === 'Enter') applyActual(); });
 
   bindTreats();
+  bindProducts();
 
   let rz;
   window.addEventListener('resize', () => {

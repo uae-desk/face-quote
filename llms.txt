@@ -1,17 +1,19 @@
-# 얼굴나이 랩 · 피부과 전문의 얼굴 차트
+# 얼굴나이 랩 · AI 얼굴 차트
 
-> A Korean-language, browser-only simulator that reads a selfie, grades seven facial
-> areas, and writes a dermatologist-style consultation: what to treat first, what is
+> A Korean-language, browser-only simulator that reads a selfie, scores seven facial
+> areas, and writes a plain-language chart report: what is worth doing first, what is
 > over-treatment right now, and which combinations work together. It then compares 14
 > aesthetic procedures with Korean market price ranges, pain, downtime and longevity,
-> and previews a before/after retouch. Photos stay in the browser unless the visitor
+> previews a before/after retouch, and compares home-care and sunscreen products in
+> three price tiers (low / mid / premium). Photos stay in the browser unless the visitor
 > presses the optional AI simulation button, which sends that one photo to Google Gemini
 > to generate the image and is not stored by this site.
 
 Site: https://uae-desk.github.io/face-quote/
 Language: Korean
 Status: work in progress, not public (robots noindex). Not a clinic, not a broker,
-and not affiliated with any hospital or brand named in the price or product references.
+not a medical service, and not affiliated with any hospital or brand named in the price
+or product references.
 
 ## Page
 
@@ -19,23 +21,30 @@ and not affiliated with any hospital or brand named in the price or product refe
   the browser (HTML5 Canvas + MediaPipe Face Landmarker) — under-eye (dark circle, bag,
   tear trough), forehead/glabella/crow's feet, nasolabial and mid-face volume, jawline and
   double chin, pores and texture, pigment and tone, redness and barrier. Each area gets a
-  0–100 score, a grade, three sub-findings and a one-line physician comment. A ranked
-  "what first / what to skip" consultation is generated from those scores.
+  0–100 score, a grade, three sub-findings and a one-line algorithm comment. A ranked
+  "what first / what to skip" report is generated from those scores. It is a photo-signal
+  estimate, not a medical diagnosis or a physician's opinion.
 - A before/after comparison retouches only the skin inside the face oval; eyes, eyebrows,
   lips, nostrils, neck, clothing and background are preserved, and the original features
   are composited back on top so their edges stay sharp.
 - 14 procedures with Korean public price ranges, pain (1–5), procedure time, downtime and
   longevity; three one-click plans (value, balanced, full); a total dashboard; a
-  pre-consultation checklist; three home-care products with an honest "what cosmetics can
-  and cannot fix" table; and three sunscreen types.
+  pre-consultation checklist; a "what cosmetics can and cannot fix" table; and a
+  three-tier product comparison (low / mid / premium) for a retinol-type home-care step
+  and a sunscreen, each with a "pick this" button and a running total.
 
 ## Notes
 
 - Prices are ranges collected from Korean public non-covered price lists, price platforms
   and review aggregates in November–December 2026, shown for reference — not any specific
   clinic's price, and no booking or referral is offered.
-- The before/after image is a simulation, not a medical prediction.
-- Product links go to plain Coupang search results. No affiliate or partnership link.
+- Product prices were checked against Olive Young public listing pages and seller listings
+  on 9–10 December 2026, and change with coupons and promotions.
+- The before/after image is a simulation, not a medical prediction. Images produced with
+  the AI button are generative-AI images and are labelled as such.
+- Product links go to plain search results (Coupang, Naver Shopping, Olive Young, Olive
+  Young Global). No affiliate or partnership link. Coupang blocks overseas IPs on search
+  and product pages, so overseas visitors are pointed to Olive Young Global or Naver.
 - No accounts and no analytics calls with photo data. The only upload is the optional AI
   simulation, sent to Google Gemini when the visitor presses that button (one free request
   per visitor per day, first ten per day site-wide).
