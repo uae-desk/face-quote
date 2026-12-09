@@ -24,7 +24,7 @@
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%231c1a1f'/%3E%3Ccircle cx='32' cy='30' r='13' fill='none' stroke='%23e7b9a4' stroke-width='3.4'/%3E%3Cpath d='M14 50h36' stroke='%23d9a48f' stroke-width='3.4' stroke-linecap='round'/%3E%3C/svg%3E">
 <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
-<link rel="stylesheet" href="style.css?v=7">
+<link rel="stylesheet" href="style.css?v=25">
 <script type="application/ld+json">
 {"@context":"https://schema.org","@type":"WebApplication","name":"얼굴나이 랩 — 피부과 전문의 1:1 얼굴 차트·시술 견적","applicationCategory":"HealthApplication","operatingSystem":"Any","url":"https://uae-desk.github.io/face-quote/","inLanguage":"ko","isAccessibleForFree":true,"offers":{"@type":"Offer","price":"0","priceCurrency":"KRW"},"description":"사진에서 브라우저 안에서만 계산한 신호로 6개 부위를 진단하고, 피부과 전문의 시점의 우선순위 소견과 한국 평균 시세 기준 시술 견적·다운타임·유지기간을 정리하는 참고용 시뮬레이터."}
 </script>
@@ -39,6 +39,7 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="11" r="6.2"/><path d="M4 21h16" stroke-linecap="round"/></svg>
       </span>
       <span class="brand-text">얼굴나이 랩<small>DERM CHART · QUOTE</small></span>
+      <span class="ver-chip" id="verChip" title="배포 버전 — 새로고침하면 최신으로 바뀝니다">v25</span>
     </a>
     <nav class="nav" id="nav" aria-label="주요 메뉴">
       <a href="#chart">원장 소견</a>
@@ -206,6 +207,11 @@
             <span class="compare-tag left">BEFORE</span>
             <span class="compare-tag right">AFTER</span>
             <div class="compare-handle" id="compareHandle" aria-hidden="true"><i></i></div>
+            <div class="compare-empty" id="compareEmpty" hidden>
+              <b>아직 시술을 고르지 않았어요</b>
+              <span>“시술 후”는 고른 시술만큼만 보여 줍니다.</span>
+              <button type="button" id="btnPlanRecommended">추천 플랜 적용하고 비교하기</button>
+            </div>
           </div>
           <label class="compare-range" for="compareRange">
             <span class="sr">비포·애프터 비교 위치</span>
@@ -218,6 +224,7 @@
           <figure class="zoom"><canvas id="zz-fore"></canvas><figcaption>이마·미간 <span>원본 | 시술 후</span></figcaption></figure>
           <figure class="zoom"><canvas id="zz-jaw"></canvas><figcaption>하관·턱선 <span>원본 | 시술 후</span></figcaption></figure>
         </div>
+        <p class="zoom-empty" id="zoomEmpty" hidden>위에서 시술을 하나 이상 고르면 눈밑·이마·하관의 차이를 확대해서 보여 줍니다.</p>
         <p class="fine">보정은 얼굴 타원 안쪽 피부에만 적용하고 눈동자·눈썹·입술·콧구멍·목·옷·배경은 건드리지 않습니다. 시술 후 이미지는 상상도이며 실제 결과가 아닙니다.</p>
       </section>
 
@@ -381,6 +388,6 @@
   </div>
 </footer>
 
-<script src="app.js?v=24"></script>
+<script src="app.js?v=25"></script>
 </body>
 </html>
