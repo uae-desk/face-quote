@@ -24,7 +24,7 @@
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%231c1a1f'/%3E%3Ccircle cx='32' cy='30' r='13' fill='none' stroke='%23e7b9a4' stroke-width='3.4'/%3E%3Cpath d='M14 50h36' stroke='%23d9a48f' stroke-width='3.4' stroke-linecap='round'/%3E%3C/svg%3E">
 <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
-<link rel="stylesheet" href="style.css?v=27">
+<link rel="stylesheet" href="style.css?v=28">
 <script type="application/ld+json">
 {"@context":"https://schema.org","@type":"WebApplication","name":"얼굴나이 랩 — AI 얼굴 차트·시술 시세 참고 정보","applicationCategory":"LifestyleApplication","operatingSystem":"Any","url":"https://uae-desk.github.io/face-quote/","inLanguage":"ko","isAccessibleForFree":true,"offers":{"@type":"Offer","price":"0","priceCurrency":"KRW"},"description":"사진에서 브라우저 안에서만 계산한 신호로 7개 항목을 분석하고, 한국 평균 시세 기준 시술 견적·다운타임·유지기간을 정리하는 참고용 시뮬레이터. 의료기관·의사의 진단이 아닙니다."}
 </script>
@@ -39,7 +39,7 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="11" r="6.2"/><path d="M4 21h16" stroke-linecap="round"/></svg>
       </span>
       <span class="brand-text">얼굴나이 랩<small>DERM CHART · QUOTE</small></span>
-      <span class="ver-chip" id="verChip" title="배포 버전 — 새로고침하면 최신으로 바뀝니다">v27</span>
+      <span class="ver-chip" id="verChip" title="배포 버전 — 새로고침하면 최신으로 바뀝니다">v28</span>
     </a>
     <nav class="nav" id="nav" aria-label="주요 메뉴">
       <a href="#chart">AI 리포트</a>
@@ -81,6 +81,10 @@
 
         <p class="capture-note">
           <button class="link-btn" type="button" id="btnSample">사진 없이 예시로 먼저 보기 →</button>
+        </p>
+
+        <p class="shoot-note">
+          <b>촬영 환경 안내</b> 촬영 환경(조명·햇빛·카메라 성능·각도·화장 여부 등)에 따라 분석 수치와 시뮬레이션 결과가 달라질 수 있습니다. 같은 얼굴이라도 다시 찍으면 점수가 조금씩 달라집니다.
         </p>
 
         <ul class="trust" aria-label="이용 조건">
@@ -135,7 +139,8 @@
       <div class="result-head">
         <span class="eyebrow"><i aria-hidden="true"></i>차트 완성 <span id="modeChip" class="mode-chip"></span></span>
         <h2>AI <em>1:1 얼굴 차트</em></h2>
-        <p class="result-sub">사진에서 계산한 7개 항목 점수로 <b>우선순위</b>를 잡고, 시술을 켜고 끌 때마다 <b>예상 나이 · 견적 · 비포·애프터</b>가 함께 바뀝니다. 가격은 한국 평균 시장가 기준 참고용입니다.</p>
+        <p class="result-sub">사진에서 계산한 7개 항목 점수로 <b>우선순위</b>를 잡고, 시술을 켜고 끌 때마다 <b>예상 나이 · 견적 · 비포·애프터</b>가 함께 바뀌습니다. 가격은 한국 평균 시장가 기준 참고용입니다.</p>
+        <p class="shoot-note"><b>촬영 환경 안내</b> 촬영 환경(조명·햇빛·카메라 성능·각도·화장 여부 등)에 따라 분석 수치와 시뮬레이션 결과가 달라질 수 있습니다. 사진 한 장의 계산값이므로 같은 조건에서 다시 찍어 비교해 보세요.</p>
       </div>
 
       <!-- 대시보드 요약 -->
@@ -274,12 +279,12 @@
           <h3>🧴 제품 3단계 비교 <small class="head-note">저가 · 중저가 · 프리미엄</small></h3>
           <span>2026년 12월 공개 판매가</span>
         </div>
-        <p class="p-lede">같은 목적을 <b>세 가격대</b>로 놓고 골라 보세요. 위 탭에서 가격대를 누르면 그 가격대의 홈케어·선크림만 남고, 카드의 <b>이걸로 선택</b>을 누르면 아래에 내 선택과 합계가 잡힙니다. 시술 견적과는 따로 계산됩니다.</p>
-        <div class="tier-tabs" id="tierTabs" role="tablist" aria-label="가격대 선택"></div>
+        <p class="p-lede">같은 목적의 제품을 <b>저가 · 중저가 · 프리미엄</b> 세 열로 한 화면에 놓았습니다. 세 열의 <b>가격 · 핵심 성분 · 가격 차이의 이유</b>가 같은 줄에 맞춰 있고, <b>이걸로 선택</b>을 누르면 합계가 잡힙니다(시술 견적과 별도).</p>
+        <div class="pg-tabs" id="pgTabs" role="tablist" aria-label="제품군 선택"></div>
+        <div id="productCmp"></div>
         <div class="pickbar" id="pickBar" hidden></div>
-        <div id="productGroups"></div>
-        <p class="fine">가격은 <b>2026년 12월 9~10일 올리브영 공개 판매가·각 판매처 표시가</b>를 확인한 값이고, 쿠폰·카드할인·기획 구성에 따라 달라집니다. 결제 전에 판매처에서 다시 확인하세요. 이 페이지는 판매 수수료를 받지 않고 특정 판매처를 추천하지 않습니다.</p>
-        <p class="fine fine-net"><b>해외 접속 안내</b> — 쿠팡은 해외 IP·VPN에서 검색·상품 페이지가 <b>“요청하신 페이지의 사용권한이 없습니다”</b>로 막힙니다(쿠팡 보안 정책). 아부다비 등 해외에서는 <b>해외배송(올리브영 글로벌)</b> 또는 네이버로 확인하세요. 모든 링크는 일반 검색이고 제휴 링크가 아닙니다.</p>
+        <p class="fine">가격은 <b>2026년 12월 9~10일 올리브영 공개 판매가·판매처 표시가</b>를 확인한 값이고, 쿠폰·카드할인·기획 구성에 따라 달라집니다. 결제 전에 판매처에서 다시 확인하세요. 이 페이지는 판매 수수료를 받지 않습니다. <b>본 페이지는 제휴 링크가 아닌 일반 정보 링크입니다.</b> 특정 판매처를 추천하지 않습니다.</p>
+        <p class="fine fine-net"><b>구매 링크 안내</b> — 버튼은 <b>올리브영 · 네이버 · 해외배송(올리브영 글로벌)</b> 세 가지입니다. 네이버는 통합검색이라 <b>가격비교에 쿠팡·11번가 등 다른 판매처 가격도 함께</b> 나옵니다. 쿠팡은 로그인 전이거나 해외 인터넷(IP)에서 상품·검색 주소가 <b>“요청하신 페이지의 사용권한이 없습니다”</b>로 막히는 경우가 많아 버튼에서 뺐습니다(쿠팡 보안 정책, 2026-12-10 확인). 아부다비에서는 <b>해외배송</b>이 실제로 열리고, 결제는 미국 달러 기준입니다.</p>
       </section>
 
       <!-- 홈케어 대안 -->
@@ -414,7 +419,7 @@
 </footer>
 
 <script>window.FACE_QUOTE_AI={workerUrl:'https://face-quote-ai.uae-desk.workers.dev'};</script>
-<script src="ai/ai-mode.js?v=27"></script>
-<script src="app.js?v=27"></script>
+<script src="ai/ai-mode.js?v=28"></script>
+<script src="app.js?v=28"></script>
 </body>
 </html>

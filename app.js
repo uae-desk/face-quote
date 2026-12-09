@@ -293,14 +293,14 @@ const TIERS = [
 ];
 
 const PGROUPS = [
-  { k: 'care', icon: '🌙', title: '홈케어 · 주름·탄력 (레티놀 계열)', sub: '같은 목적, 세 가격' },
-  { k: 'sun',  icon: '☀️', title: '자외선 차단 · 선크림', sub: '시술 후 2주가 가장 중요' }
+  { k: 'care', icon: '🌙', tab: '홈케어', title: '홈케어 · 주름·탄력 (레티놀 계열)', sub: '같은 목적, 세 가격' },
+  { k: 'sun',  icon: '☀️', tab: '선크림', title: '자외선 차단 · 선크림', sub: '시술 후 2주가 가장 중요' }
 ];
 
 const PRODUCTS = [
   {
     g: 'care', tier: 'low', id: 'cosrx-retinol',
-    brand: '코스알엑스', name: '더 레티놀 0.1 크림', vol: '20ml',
+    brand: '코스알엑스', name: '더 레티놀 0.1 크림', vol: '20ml', en: 'COSRX The Retinol 0.1 Cream',
     list: '정가 25,000원', now: '평소 18,700원', pLow: '최저 14,030원 기록', price: 18700,
     key: '레티놀 0.1% · 판테놀 · 스쿠알란',
     good: '레티놀을 처음 쓰는 경우, 이마·눈가 잔주름, 피부결',
@@ -310,7 +310,7 @@ const PRODUCTS = [
   },
   {
     g: 'care', tier: 'mid', id: 'cellimax-retinal',
-    brand: '셀리맥스', name: '더 비타 A 레티날 샷 타이트닝 부스터', vol: '15ml 기획(+3ml×2)',
+    brand: '셀리맥스', name: '더 비타 A 레티날 샷 타이트닝 부스터', vol: '15ml 기획(+3ml×2)', en: 'Cellimax Vitamin A Retinal Shot Booster',
     list: '정가 30,000원', off: '27%', now: '21,800원', pLow: '', price: 21800,
     key: '레티날 0.1% · 판테놀 · 마트릭실 · 나이아신아마이드',
     good: '이마·미간·눈가 초기 주름, 모공·결',
@@ -320,7 +320,7 @@ const PRODUCTS = [
   },
   {
     g: 'care', tier: 'high', id: 'skinceuticals-retinol',
-    brand: '스킨수티컬즈', name: '레티놀 0.3 나이트 크림', vol: '30ml',
+    brand: '스킨수티컬즈', name: '레티놀 0.3 나이트 크림', vol: '30ml', en: 'SkinCeuticals Retinol 0.3 Night Cream',
     list: '', now: '15만~24만 원', pLow: '', price: 150000,
     key: '퓨어 레티놀 0.3% · 세라마이드 · 나이아신아마이드',
     good: '레티놀에 이미 적응된 피부, 깊은 표정 주름',
@@ -330,7 +330,7 @@ const PRODUCTS = [
   },
   {
     g: 'sun', tier: 'low', id: 'roundlab-sun',
-    brand: '라운드랩', name: '자작나무 수분 선크림', vol: '50ml 기획(+크림 20ml)',
+    brand: '라운드랩', name: '자작나무 수분 선크림', vol: '50ml 기획(+크림 20ml)', en: 'Round Lab Birch Juice Moisturizing Sun Cream',
     list: '정가 25,000원', now: '17,500원', pLow: '', price: 17500,
     key: 'SPF50+ / PA++++ · 유기자차(하이브리드)',
     good: '건조한 피부, 매일 아침 빠르게 바르고 싶은 사람',
@@ -340,7 +340,7 @@ const PRODUCTS = [
   },
   {
     g: 'sun', tier: 'mid', id: 'drg-mild-up',
-    brand: '닥터지', name: '그린 마일드 업 선 플러스', vol: '50ml 기획(50+20ml)',
+    brand: '닥터지', name: '그린 마일드 업 선 플러스', vol: '50ml 기획(50+20ml)', en: 'Dr.G Green Mild Up Sun Plus',
     list: '정가 29,000원', off: '24%', now: '21,900원', pLow: '최저 19,710원 기록', price: 21900,
     key: 'SPF50+ / PA++++ · 무기자차(산화아연·이산화티탄)',
     good: '레이저·리프팅 직후, 민감·트러블 피부, 임신·수유',
@@ -350,7 +350,7 @@ const PRODUCTS = [
   },
   {
     g: 'sun', tier: 'high', id: 'skinceuticals-uv',
-    brand: '스킨수티컬즈', name: '피지컬 퓨전 UV 디펜스', vol: '50ml',
+    brand: '스킨수티컬즈', name: '피지컬 퓨전 UV 디펜스', vol: '50ml', en: 'SkinCeuticals Physical Fusion UV Defense',
     list: '정가 65,000원', now: '54,400~58,500원', pLow: '', price: 58500,
     key: 'SPF50+ / PA++++ · 100% 미네랄(징크)',
     good: '시술 후 예민한 피부, 톤 보정, 재도포가 잦은 사람',
@@ -395,7 +395,7 @@ const S = {
   baseAge: 0, toggles: {}, picks: {}, cat: 'all', open: {},
   actualAge: null, mode: 'mesh', afterCache: null, afterKey: '',
   clip: 0, busy: false, sample: false, lm: null, plan: null,
-  cart: { care: null, sun: null }, tier: 'all'
+  cart: { care: null, sun: null }, pgroup: 'care', more: null
 };
 
 /* ── util ── */
@@ -2339,59 +2339,64 @@ function renderRoutine() {
     </article>`).join('');
 }
 
-function shopLinks(q) {
-  const enc = encodeURIComponent(q);
+/* 구매 링크 — 2026-12-10 실측: 네이버 쇼핑 딥링크는 로그인으로 튕기고, 쿠팡은 로그인 전·해외 IP에서 '사용권한 없음'이라 쿠팡 버튼을 뺐다 */
+function shopLinks(nameKo, nameEn) {
+  const q = encodeURIComponent(nameKo), qe = encodeURIComponent(nameEn || nameKo);
   const rows = [
-    ['쿠팡', 'https://www.coupang.com/np/search?q=' + enc],
-    ['네이버', 'https://search.shopping.naver.com/search/all?query=' + enc],
-    ['올리브영', 'https://www.oliveyoung.co.kr/store/search/getSearchMain.do?query=' + enc],
-    ['해외배송', 'https://global.oliveyoung.com/kr/search/results?query=' + enc]
+    ['올리브영', 'https://www.oliveyoung.co.kr/store/search/getSearchMain.do?query=' + q],
+    ['네이버', 'https://search.naver.com/search.naver?query=' + q],
+    ['해외배송', 'https://global.oliveyoung.com/kr/search/results?query=' + qe]
   ];
-  return `<div class="plinks">${rows.map(([t, u]) =>
-    `<a href="${u}" target="_blank" rel="noopener nofollow">${t} <span aria-hidden="true">↗</span></a>`).join('')}</div>`;
+  return `<div class="cmp-links">${rows.map(([t, u]) =>
+    `<a href="${u}" target="_blank" rel="noopener nofollow">${t}<span aria-hidden="true">↗</span></a>`).join('')}</div>`;
 }
 
-function renderTierTabs() {
-  const tabs = [{ k: 'all', label: '전체' },
-    ...TIERS.map(t => ({ k: t.k, label: t.label, title: t.span }))];
-  els.tierTabs.innerHTML = tabs.map(t =>
-    `<button type="button" role="tab" data-tier="${t.k}" title="${t.title || ''}" aria-selected="${S.tier === t.k}">${t.label}</button>`).join('');
+function renderGroupTabs() {
+  els.pgTabs.innerHTML = PGROUPS.map(g =>
+    `<button type="button" role="tab" data-pg="${g.k}" aria-selected="${S.pgroup === g.k}"><span aria-hidden="true">${g.icon}</span>${g.tab}</button>`).join('');
 }
 
+/* 한 화면 비교 — 행 단위 그리드라 세 가격대의 같은 항목이 같은 높이에 놓인다 */
 function renderProducts() {
-  renderTierTabs();
-  const view = TIERS.filter(t => S.tier === 'all' || t.k === S.tier);
-  els.productGroups.innerHTML = PGROUPS.map(g => {
-    const cards = view.map(t => {
-      const p = PRODUCTS.find(x => x.g === g.k && x.tier === t.k);
-      if (!p) return '';
-      const on = S.cart[g.k] === p.id;
-      return `<article class="pcard${on ? ' is-pick' : ''}">
-        <div class="pcard-top">
-          <span class="tier-badge t-${t.k}">${t.label} · ${t.span}</span>
-          <span class="pcard-tag">${t.tag}</span>
-        </div>
-        <b class="pcard-name">${p.brand} ${p.name}</b>
-        <p class="pcard-vol">${p.vol}</p>
-        <p class="pcard-price"><b>${p.now}</b>${p.list ? `<span>${p.list}</span>` : ''}${p.off ? `<em class="pcard-off">${p.off}</em>` : ''}</p>
-        ${p.pLow ? `<p class="pcard-lowish">${p.pLow}</p>` : ''}
-        <dl class="pcard-dl">
-          <div><dt>핵심</dt><dd>${p.key}</dd></div>
-          <div><dt>맞는 경우</dt><dd>${p.good}</dd></div>
-          <div><dt>한계</dt><dd>${p.limit}</dd></div>
-          <div><dt>가격 차이</dt><dd>${p.diff}</dd></div>
-        </dl>
-        <p class="pcard-note">${p.note}</p>
-        ${shopLinks(p.brand + ' ' + p.name)}
-        <button type="button" class="pick-btn${on ? ' is-on' : ''}" data-pick="${p.id}">${on ? '선택됨 ✓' : '이걸로 선택'}</button>
-      </article>`;
-    }).join('');
-    return `<div class="pgroup">
-      <h4 class="pgroup-h"><span>${g.icon}</span>${g.title}<small>${g.sub}</small></h4>
-      <div class="pgroup-grid n-${view.length}">${cards}</div>
-    </div>`;
-  }).join('');
+  renderGroupTabs();
+  const g = PGROUPS.find(x => x.k === S.pgroup) || PGROUPS[0];
+  const cols = TIERS.map(t => {
+    const p = PRODUCTS.find(x => x.g === g.k && x.tier === t.k);
+    return p ? { t, p, on: S.cart[g.k] === p.id } : null;
+  }).filter(Boolean);
+  const row = (cls, fn) => `<div class="cmp-row ${cls}">${cols.map(c =>
+    `<div class="cmp-c${c.on ? ' is-pick' : ''}">${fn(c)}</div>`).join('')}</div>`;
+
+  els.productCmp.innerHTML = `
+    <div class="cmp-top"><span aria-hidden="true">${g.icon}</span>${g.title}<small>${g.sub}</small></div>
+    <div class="cmp">
+      ${row('r-tier', c => `<span class="tier-badge t-${c.t.k}">${c.t.label}</span><i class="cmp-span">${c.t.span}</i>`)}
+      ${row('r-name', c => `<b>${c.p.brand}</b>${c.p.name}<small>${c.p.vol}</small>`)}
+      ${row('r-price', c => `<b>${c.p.now.replace(/~/g, '~<wbr>')}</b>${c.p.list ? `<s>${c.p.list.replace('정가 ', '')}</s>` : ''}${c.p.off ? `<em>${c.p.off}</em>` : ''}${c.p.pLow ? `<i>${c.p.pLow}</i>` : ''}`)}
+      ${row('r-key', c => `<span class="cmp-lb">핵심</span>${c.p.key}`)}
+      ${row('r-diff', c => `<span class="cmp-lb">차이</span>${c.p.diff}`)}
+      ${row('r-more', c => `<button type="button" data-more="${c.p.id}" aria-expanded="${S.more === c.p.id}">자세히 ${S.more === c.p.id ? '−' : '+'}</button>`)}
+      ${row('r-link', c => shopLinks(c.p.brand + ' ' + c.p.name, c.p.en))}
+      ${row('r-pick', c => `<button type="button" class="cmp-pick" data-pick="${c.p.id}" aria-pressed="${c.on}">${c.on ? '선택됨 ✓' : '이걸로 선택'}</button>`)}
+    </div>
+    ${detailOf(cols)}`;
   renderPickBar();
+}
+
+function detailOf(cols) {
+  const hit = cols.find(c => c.p.id === S.more);
+  if (!hit) return '';
+  const p = hit.p;
+  return `<div class="cmp-detail">
+    <div class="cmp-detail-h"><span class="tier-badge t-${hit.t.k}">${hit.t.label}</span><b>${p.brand} ${p.name}</b>
+      <button type="button" data-more-close="1" aria-label="자세히 닫기">✕</button></div>
+    <dl>
+      <div><dt>맞는 경우</dt><dd>${p.good}</dd></div>
+      <div><dt>한계</dt><dd>${p.limit}</dd></div>
+      <div><dt>가격 차이</dt><dd>${p.diff}</dd></div>
+      ${p.note ? `<div><dt>참고</dt><dd>${p.note}</dd></div>` : ''}
+    </dl>
+  </div>`;
 }
 
 function renderPickBar() {
@@ -2409,13 +2414,21 @@ function renderPickBar() {
 }
 
 function bindProducts() {
-  els.tierTabs.addEventListener('click', (e) => {
-    const b = e.target.closest('[data-tier]');
-    if (!b) return;
-    S.tier = b.dataset.tier;
+  els.pgTabs.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-pg]');
+    if (!b || b.dataset.pg === S.pgroup) return;
+    S.pgroup = b.dataset.pg;
+    S.more = null;
     renderProducts();
   });
-  els.productGroups.addEventListener('click', (e) => {
+  els.productCmp.addEventListener('click', (e) => {
+    if (e.target.closest('[data-more-close]')) { S.more = null; renderProducts(); return; }
+    const mb = e.target.closest('[data-more]');
+    if (mb) {
+      S.more = S.more === mb.dataset.more ? null : mb.dataset.more;
+      renderProducts();
+      return;
+    }
     const b = e.target.closest('[data-pick]');
     if (!b) return;
     const p = PRODUCTS.find(x => x.id === b.dataset.pick);
@@ -2750,9 +2763,9 @@ function bind() {
   els.planNote = id('planNote');
   els.checks = id('checks');
   els.homeLimits = id('homeLimits');
-  els.tierTabs = id('tierTabs');
+  els.pgTabs = id('pgTabs');
   els.pickBar = id('pickBar');
-  els.productGroups = id('productGroups');
+  els.productCmp = id('productCmp');
   els.zz_eye = id('zz-eye');
   els.zz_fore = id('zz-fore');
   els.zz_jaw = id('zz-jaw');
