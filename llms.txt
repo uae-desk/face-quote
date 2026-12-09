@@ -4,7 +4,9 @@
 > areas, and writes a dermatologist-style consultation: what to treat first, what is
 > over-treatment right now, and which combinations work together. It then compares 14
 > aesthetic procedures with Korean market price ranges, pain, downtime and longevity,
-> and previews a before/after retouch. Photos never leave the browser.
+> and previews a before/after retouch. Photos stay in the browser unless the visitor
+> presses the optional AI simulation button, which sends that one photo to Google Gemini
+> to generate the image and is not stored by this site.
 
 Site: https://uae-desk.github.io/face-quote/
 Language: Korean
@@ -34,4 +36,6 @@ and not affiliated with any hospital or brand named in the price or product refe
   clinic's price, and no booking or referral is offered.
 - The before/after image is a simulation, not a medical prediction.
 - Product links go to plain Coupang search results. No affiliate or partnership link.
-- No accounts, no uploads, no analytics calls with photo data.
+- No accounts and no analytics calls with photo data. The only upload is the optional AI
+  simulation, sent to Google Gemini when the visitor presses that button (one free request
+  per visitor per day, first ten per day site-wide).
