@@ -1757,7 +1757,7 @@ function flattenGlabella(canvas, face, rois, k, featC) {
       if (w < 0.01) continue;
       const gap = tgt - Y[i];
       if (gap <= 0.4) continue;                        /* 밝히는 방향만 — 어둡게 덮지 않는다 */
-      const delta = Math.min(gap, 34) * w;
+      const delta = Math.min(gap, 18) * w;   /* v31: 밝히는 폭을 줄여 이마에 밝은 얼룩이 지지 않게 */
       if (delta < 0.15) continue;
       const p = i * 4;
       d[p] += delta; d[p + 1] += delta; d[p + 2] += delta;
@@ -1979,8 +1979,8 @@ function buildAfterCanvas() {
   /* (2b) 보톡스 — 이마·미간·눈가가 '매끈해졌다'가 보이도록 영역 평탄화 */
   if (A.wrinkle > 0 && !EXP.includes('nostep2b')) {
     smoothPatch(Y, W, H, [
-      { r: foreBand, kx: 1.20, ky: 1.26, k: 1.0, lift: 10 },
-      { r: rois.glabella, kx: 1.65, ky: 1.70, k: 1.0, lift: 7 },
+      { r: foreBand, kx: 1.20, ky: 1.26, k: 0.9, lift: 3 },
+      { r: rois.glabella, kx: 1.65, ky: 1.70, k: 1.0, lift: 0 },
       { r: rois.crowL, kx: 1.65, ky: 1.65, k: 0.9, lift: 4 },
       { r: rois.crowR, kx: 1.65, ky: 1.65, k: 0.9, lift: 4 }
     ], maskA, protect, fw, Yg, 0.055);
