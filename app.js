@@ -1174,31 +1174,198 @@ function radialLayer(scratch, cx, cy, rx, ry, stops) {
   return scratch;
 }
 
-/* 시술 조합 → 보정 강도 (v29: 14종 전부 '눈에 띄는' 채널을 갖게) */
+/* 시술 조합 → 보정 강도 (v31: 시술군이 '담당 부위'만 만진다)
+   v30까지는 시술 하나만 골라도 피부 톤·결 보정이 얼굴 전체에 걸려서,
+   눈밑·보톡스만 골랐는데 볼·턱까지 같이 하얘지고 결이 지워졌다(정현님 지적).
+   이제 보정 채널은 시술군별 구역(zSkin·zWrinkle·zEye·zLift·zFold) 안에서만 움직인다. */
 function strengthMap(T) {
   const on = (k) => !!T[k];
-  const skin = Math.min(1, (on('pico') ? .6 : 0) + (on('skintox') ? .55 : 0) + (on('rejuran') ? .38 : 0) + (on('juvelook') ? .26 : 0) + (on('potenza') ? .3 : 0));
-  const lift = on('ulthera') ? 1 : on('thread') ? .92 : on('shurink') ? .8 : on('inmode') ? .68 : 0;
+  /* 피부 시술군 — 얼굴 전체 톤·결 (이 그룹을 골랐을 때만 전체가 바뀐다) */
+  const skinTx = Math.min(1, (on('pico') ? .72 : 0) + (on('skintox') ? .65 : 0) +
+    (on('rejuran') ? .50 : 0) + (on('juvelook') ? .45 : 0) + (on('potenza') ? .50 : 0));
+  /* 리프팅군 — 하관·턱선·이중턱만 */
+  const lift = on('ulthera') ? 1 : on('thread') ? .95 : on('shurink') ? .88 : on('inmode') ? .82 : 0;
+  /* 눈밑군 — 눈밑 밴드만 */
   const eye = on('eye_fat') ? 1 : on('eye_filler') ? .85 : on('eye_rejuran') ? .6 : 0;
-  const volume = on('juvelook') ? .85 : on('filler_naso') ? .9 : 0;
   return {
-    skin, lift, eye, volume,
+    skinTx, lift, eye,
     wrinkle: on('botox3') ? 1 : 0,
     red: on('pico') ? 1 : on('skintox') ? .5 : on('rejuran') ? .25 : 0,
     tex: on('potenza') ? 1 : on('skintox') ? .85 : on('rejuran') ? .55 : 0,
     bag: on('eye_fat') ? 1 : 0,
-    /* v29 추가 채널 — 시술마다 '어디가 달라졌는지'가 화면에 남게 */
     pore: on('potenza') ? 1 : on('skintox') ? .9 : on('rejuran') ? .5 : on('juvelook') ? .3 : 0,
     tone: on('pico') ? 1 : on('juvelook') ? .55 : on('rejuran') ? .3 : 0,
-    fold: on('filler_naso') ? 1 : on('juvelook') ? .75 : on('inmode') ? .4 : 0,
+    /* 팔자 골 — 필러·쥬베룩만 (인모드는 하관·턱선 전용) */
+    fold: on('filler_naso') ? 1 : on('juvelook') ? .6 : 0,
     any: Object.values(T).some(Boolean)
   };
+}
+
+/* v31 — 시술군별 담당 구역 마스크.
+   모든 좌표는 MediaPipe 랜드마크에서 얻은 anchor(browY·noseY·mouthY·chinY·chin)와
+   얼굴 크기(fw·fh) 비율로만 계산한다. 픽셀 고정값을 쓰지 않으므로 어떤 해상도·카메라 사진에서도
+   같은 부위가 잡힌다. */
+function buildZones(W, H, face, rois, A, maskArr) {
+  const N = W * H;
+  const fw = face.w, fh = face.h, cx = face.cx;
+  const a = rois.anchor || {};
+  const browY = a.browY || (face.cy - fh * 0.15);
+  const noseY = a.noseY || (face.cy + fh * 0.02);
+  const chinY = a.chinY || (face.bottom || face.cy + fh * 0.45);
+  const blurPx = Math.max(4, fw * 0.055);              /* 구역 경계가 보이지 않게 */
+  const zoneC = (draw) => {
+    const c = mkCanvas(W, H, true);
+    const x = c.getContext('2d');
+    x.clearRect(0, 0, W, H);
+    x.fillStyle = '#fff';
+    x.filter = `blur(${blurPx}px)`;
+    draw(x);
+    x.filter = 'none';
+    return c;
+  };
+  const ell = (x, cx2, cy2, rx, ry) => {
+    if (rx <= 0 || ry <= 0) return;
+    x.beginPath(); x.ellipse(cx2, cy2, rx, ry, 0, 0, Math.PI * 2); x.fill();
+  };
+  const rrect = (x, r, kx, ky) => {
+    if (!r) return;
+    const w = (r.x1 - r.x0) * (kx || 1), h = (r.y1 - r.y0) * (ky || 1);
+    x.fillRect((r.x0 + r.x1) / 2 - w / 2, (r.y0 + r.y1) / 2 - h / 2, w, h);
+  };
+  const alphaOf = (c) => {
+    const d = c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, W, H).data;
+    const out = new Float32Array(N);
+    for (let i = 0, p = 3; i < N; i++, p += 4) out[i] = d[p] / 255;
+    return out;
+  };
+  const clipFace = (arr) => {                 /* 얼굴 밖(배경·옷)으로 새지 않게 */
+    if (!maskArr) return arr;
+    for (let i = 0; i < N; i++) arr[i] *= maskArr[i] / 255;
+    return arr;
+  };
+  const maxInto = (dst, src) => {
+    for (let i = 0; i < N; i++) if (src[i] > dst[i]) dst[i] = src[i];
+    return dst;
+  };
+
+  const Z = { all: new Float32Array(N), canvas: null, lift: null, liftCanvas: null,
+    liftFace: null, skin: null, skinCanvas: null };
+
+  /* 피부 시술군 — 얼굴 전체 */
+  if (A.skinTx > 0.02) {
+    const arr = new Float32Array(N);
+    for (let i = 0; i < N; i++) arr[i] = maskArr ? maskArr[i] / 255 : 1;
+    Z.skin = arr;
+    Z.skinCanvas = canvasFromAlpha(W, H, arr);
+    maxInto(Z.all, arr);
+  }
+
+  /* 이마(눈썹 위) · 미간 · 눈가 — 보톡스 */
+  if (A.wrinkle > 0.02) {
+    const topY = Math.max(face.top !== undefined ? face.top + fh * 0.015 : browY - fh * 0.245,
+      browY - fh * 0.245);
+    const zWr = zoneC(x => {
+      x.fillRect(cx - fw * 0.31, topY, fw * 0.62, Math.max(fh * 0.03, (browY - fh * 0.018) - topY));
+      const g = rois.glabella;
+      if (g) ell(x, (g.x0 + g.x1) / 2, (g.y0 + g.y1) / 2, (g.x1 - g.x0) * 0.95, (g.y1 - g.y0) * 1.20);
+      [rois.crowL, rois.crowR].forEach(r => {
+        if (!r) return;
+        ell(x, (r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2, (r.x1 - r.x0) * 0.90, (r.y1 - r.y0) * 0.85);
+      });
+    });
+    maxInto(Z.all, clipFace(alphaOf(zWr)));
+  }
+
+  /* 눈밑 밴드 — 눈밑 시술 */
+  if (A.eye > 0.02) {
+    const lids = [];
+    if (a.lidL && a.lidR) lids.push([a.lidL, -1], [a.lidR, 1]);
+    else if (rois.eyeL && rois.eyeR) {
+      lids.push([{ x: (rois.eyeL.x0 + rois.eyeL.x1) / 2, y: rois.eyeL.y0 }, -1]);
+      lids.push([{ x: (rois.eyeR.x0 + rois.eyeR.x1) / 2, y: rois.eyeR.y0 }, 1]);
+    }
+    if (lids.length) {
+      const zEye = zoneC(x => lids.forEach(([p, o]) =>
+        ell(x, p.x + o * fw * 0.008, p.y + fh * 0.105, fw * 0.165, fh * 0.092)));
+      maxInto(Z.all, clipFace(alphaOf(zEye)));
+    }
+  }
+
+  /* 하관·턱선·이중턱 — 리프팅 시술.
+     눈밑·광대(눈 아래)는 리프팅 담당이 아니므로 입 위에서 시작한다.
+     얼굴 높이 비율(mouthY)로만 잡아 어떤 사진에서도 눈을 건드리지 않는다. */
+  if (A.lift > 0.02) {
+    const mouthY = a.mouthY || lerp(noseY, chinY, 0.62);
+    const y0 = mouthY - fh * 0.20;
+    const zLift = zoneC(x => {
+      x.fillRect(cx - fw * 0.62, y0, fw * 1.24,
+        Math.max(fh * 0.10, (chinY + fh * 0.30) - y0));
+    });
+    const liftArr = alphaOf(zLift);
+    Z.lift = liftArr;
+    Z.liftCanvas = zLift;                                  /* 턱밑 목까지 포함 */
+    Z.liftFace = clipFace(Float32Array.from(liftArr));      /* 얼굴 안만 */
+    maxInto(Z.all, Z.liftFace);
+  }
+
+  /* 팔자 — 필러 */
+  if (A.fold > 0.55) {
+    const zFold = zoneC(x => {
+      rrect(x, rois.nasoL, 1.25, 1.45);
+      rrect(x, rois.nasoR, 1.25, 1.45);
+    });
+    maxInto(Z.all, clipFace(alphaOf(zFold)));
+  }
+
+  Z.canvas = canvasFromAlpha(W, H, Z.all);
+  return Z;
+}
+
+/* 0..1 가중치 배열 → 알파 마스크 캔버스 (합성용) */
+function canvasFromAlpha(W, H, arr) {
+  const c = mkCanvas(W, H, true);
+  const x = c.getContext('2d');
+  const img = x.createImageData(W, H);
+  const d = img.data;
+  for (let i = 0, p = 0; i < W * H; i++, p += 4) {
+    d[p] = 255; d[p + 1] = 255; d[p + 2] = 255;
+    d[p + 3] = arr[i] <= 0 ? 0 : arr[i] >= 1 ? 255 : (arr[i] * 255) | 0;
+  }
+  x.putImageData(img, 0, 0);
+  return c;
+}
+
+/* 이중턱(턱밑 그늘) 밴드 — 턱끝 아래(또는 턱선 안쪽), 얼굴 폭·높이 비율로만 */
+function buildSubmentalMask(W, H, face, rois, dyK, ryK) {
+  const fw = face.w, fh = face.h, cx = face.cx;
+  const a = rois.anchor || {};
+  const chinY = a.chinY || (face.bottom || face.cy + fh * 0.45);
+  const dy = (dyK === undefined ? 0.055 : dyK) * fh;
+  const ry = (ryK === undefined ? 0.085 : ryK) * fh;
+  const c = mkCanvas(W, H, true);
+  const x = c.getContext('2d');
+  x.clearRect(0, 0, W, H);
+  x.save();
+  x.filter = `blur(${Math.max(4, fw * 0.045)}px)`;
+  x.fillStyle = '#fff';
+  x.beginPath();
+  x.ellipse(cx, chinY + dy, fw * 0.30, ry, 0, 0, Math.PI * 2);
+  x.fill();
+  x.restore();
+  const d = x.getImageData(0, 0, W, H).data;
+  const m = new Float32Array(W * H);
+  for (let i = 0, p = 3; i < W * H; i++, p += 4) m[i] = d[p] / 255;
+  return m;
 }
 
 /* 얼굴 안에서만, 코·수염 부위는 약하게 */
 function buildGuards(W, H, face, rois) {
   /* 보정 강도를 낮추는 구역 — 경계가 보이지 않도록 모든 전이를 부드럽게 만든다 */
   const g = new Float32Array(W * H).fill(1);
+  /* v31 — 수염(콧수염·턱수염) 밴드. 여기는 '결 평탄화'를 줄인다.
+     수염을 블러로 뭉개면 피부와 섞여 회색 얼룩이 된다(정현님 지적).
+     밝기 보정은 유지하고, 고주파(수염 알맹이)만 건드리지 않게 하는 용도. */
+  const beard = new Float32Array(W * H);
   const fw = face.w, fh = face.h, cx = face.cx;
   const noseY = rois.anchor ? rois.anchor.noseY : face.cy;
   const chinY = rois.anchor ? rois.anchor.chinY : face.cy + fh * .45;
@@ -1223,7 +1390,9 @@ function buildGuards(W, H, face, rois) {
     const t = smooth(0, 0.22, (y - by0) / Math.max(1, by1 - by0)) * smooth(0, 0.22, (by1 - y) / Math.max(1, by1 - by0));
     for (let x = Math.max(0, Math.floor(cx - fw * 0.42)); x < Math.min(W, cx + fw * 0.42); x++) {
       const lat = 1 - smooth(0.20, 0.40, Math.abs(x - cx) / fw);   /* 가로도 부드럽게 */
-      g[y * W + x] *= 1 - 0.38 * t * lat;
+      g[y * W + x] *= 1 - 0.55 * t * lat;
+      const b = t * lat;
+      if (b > beard[y * W + x]) beard[y * W + x] = b;
     }
   }
   /* 얼굴 옆·턱밑의 원래 음영은 남긴다 — 여기를 밝히면 얼굴이 부어 보인다.
@@ -1241,7 +1410,7 @@ function buildGuards(W, H, face, rois) {
       if (k < 0.999) g[y * W + x] *= k;
     }
   }
-  return g;
+  return { g, beard };
 }
 
 /* 국소 영역 가중치 캔버스 */
@@ -1441,7 +1610,7 @@ function buildUnderMask(W, H, face, rois) {
   x.fillStyle = '#fff';
   lids.forEach(([p, out]) => {
     x.beginPath();
-    x.ellipse(p.x + out * fw * 0.008, p.y + fh * 0.104, fw * 0.150, fh * 0.096, 0, 0, Math.PI * 2);
+    x.ellipse(p.x + out * fw * 0.008, p.y + fh * 0.098, fw * 0.145, fh * 0.082, 0, 0, Math.PI * 2);
     x.fill();
   });
   /* 눈동자·속눈썹 자리는 밴드에서 빼 둔다 */
@@ -1458,14 +1627,15 @@ function buildUnderMask(W, H, face, rois) {
   return m;
 }
 
-/* 하관 정리 (v30) — 리프팅 시술을 고르면 턱선이 좁아져 브이라인이 살아난다.
-   v29의 세로 당김(위로 끌어올리기)을 없앴다. 세로로 끌면 턱 아래 '목 주름'이 위로 끌려와
-   이중턱 주름이 오히려 한 줄 더 생겼다(정현님 지적). 이제는 가로 방향만, 그것도 얼굴 안쪽에서만
-   단조롭게(monotone) 접어 넣는다 — 픽셀이 접히지 않으니 주름이 새로 생길 수 없다.
+/* 하관 정리 (v31) — 리프팅 시술을 고르면 턱선이 실제로 좁아져 브이라인이 살아난다.
+   v29의 세로 당김(위로 끌어올리기)은 없앴다. 세로로 끌면 턱 아래 '목 주름'이 위로 끌려와
+   이중턱 주름이 오히려 한 줄 더 생겼다(정현님 지적). 이제는 가로 방향만 옮긴다 —
+   픽셀이 접히지 않으니 주름이 새로 생길 수 없다.
    - 세로 이동 0 → 목 주름·입술이 끌려오지 않는다
-   - 좌우 폭만 부드럽게 좁힘(가장자리로 갈수록 강하게, 얼굴 경계에서 0)
-   - 얼굴 마스크 밖(배경·목·머리)은 건드리지 않고, 샘플이 얼굴 밖에서 오면 그 픽셀은 원본 유지 */
-function taperLowerFace(srcCanvas, face, k, maskArr) {
+   - 좌우 폭을 부드럽게 좁힌다: 얼굴 폭 대비 최대 15.5% (양쪽 합), 픽셀 이동량은 얼굴 폭 비율로만
+   - 이동량 = 0 at 입·턱끝 중심선, 가장자리로 갈수록 커진다 → 실루엣까지 같이 들어가 진짜로 갸름해 보임
+   - 좌표는 전부 랜드마크 anchor(noseY·mouthY·chinY) 상대값이라 해상도·카메라 사진에서도 같다 */
+function taperLowerFace(srcCanvas, face, rois, k, maskArr) {
   const W = srcCanvas.width, H = srcCanvas.height;
   const kk = clamp(k, 0, 1);
   if (kk <= 0.01) return srcCanvas;
@@ -1476,44 +1646,45 @@ function taperLowerFace(srcCanvas, face, k, maskArr) {
   const d = img.data;
   const s = new Uint8ClampedArray(d);
   const fw = face.w, fh = face.h, cx = face.cx;
-  const chinY = face.bottom;
+  const a = (rois && rois.anchor) || {};
+  const noseY = a.noseY || (face.cy + fh * 0.02);
+  const chinY = a.chinY || (face.bottom || face.cy + fh * 0.45);
 
-  const yTop = face.cy + fh * 0.13;                    /* 코 아래부터 */
-  const yEnd = chinY + fh * 0.005;                     /* 턱끝에서 끝 — 목은 손대지 않는다 */
-  const pinch = 0.085 * kk;                            /* 최대 8.5% (u²) */
-  const halfW = fw * 0.50;
-  const y0 = Math.max(0, Math.floor(yTop - fh * 0.02));
-  const y1 = Math.min(H, Math.ceil(yEnd + fh * 0.01));
-  const x0 = Math.max(0, Math.floor(cx - halfW));
-  const x1 = Math.min(W, Math.ceil(cx + halfW));
+  const yTop = lerp(noseY, chinY, 0.44);                /* 입 아래부터 — 눈·입술은 건드리지 않는다 */
+  const yJaw = chinY - fh * 0.020;                     /* 턱선까지 최대 */
+  const yEnd = chinY + fh * 0.450;                     /* 아주 길게 0으로 — 목·옷깃에 꺾임(이음선)이 안 생기게 */
+  const pinch = 0.160 * kk;                            /* 실루엣 기준 얼굴 폭 약 15% 축소 */
+  const halfW = fw * 2.60;                             /* 사진 폭 전체 — 배경 압축을 넓게 퍼뜨려 눈에 안 띄게 */
+  const y0 = Math.max(0, Math.floor(yTop - fh * 0.01));
+  const y1 = Math.min(H, Math.ceil(yEnd + fh * 0.01));   /* 사진 아래까지 부드럽게 */
+  const x0 = 0, x1 = W;
+  const centerKeep = fw * 0.05;                        /* 입·턱끝 중심 띠는 그대로 */
 
   for (let y = y0; y < y1; y++) {
     /* 위·아래 끝은 부드럽게 0으로 (경계선이 생기지 않게) */
-    const vp = smooth(yTop, yTop + fh * 0.16, y) * (1 - smooth(yEnd - fh * 0.10, yEnd, y));
+    const vp = smooth(yTop, yTop + fh * 0.15, y) * (1 - smooth(yJaw, yEnd, y));
     if (vp <= 0.004) continue;
     const row = y * W;
     for (let x = x0; x < x1; x++) {
       const i = row + x;
       const dx = x - cx;
-      const u = Math.min(1, Math.abs(dx) / halfW);
-      if (u < 0.12) continue;                           /* 코·입 중앙은 그대로 */
-      const m = maskArr ? maskArr[i] / 255 : 1;
-      const mw = smooth(0.35, 0.90, m);                 /* 얼굴 안쪽만 */
-      if (mw < 0.02) continue;
-      /* 가장자리에서는 0으로 — 얼굴 밖(머리카락·배경)을 끌어오지 않게 */
-      const edgeFade = 1 - smooth(0.82, 0.99, u);
-      const gu = smooth(0.12, 0.55, u);                 /* 중앙은 살짝, 바깥은 충분히 */
-      const sxF = cx + dx * (1 + pinch * vp * u * u * edgeFade * gu);
-      const xa = Math.max(0, Math.min(W - 1, Math.floor(sxF)));
-      const xb = Math.min(W - 1, xa + 1);
-      const fx = sxF - xa;
-      /* 샘플이 얼굴 피부가 아니면 섞지 않는다 */
-      if (maskArr) {
-        const mA = Math.min(maskArr[row + xa], maskArr[row + xb]);
-        if (mA < 150) continue;
-      }
+      const ax = dx < 0 ? -dx : dx;
+      if (ax < centerKeep) continue;                   /* 코·입·턱끝 중앙은 그대로 */
+      const u = Math.min(1, ax / halfW);
+      /* 중앙 0 → 얼굴 실루엣에서 최대 → 그 바깥에서 부드럽게 0.
+         u는 halfW(2.6 fw) 기준 → 얼굴 실루엣은 u≈0.19.
+         실루엣까지는 이동량 일정(강체 이동), 그 밖은 사진 끝까지 아주 완만하게 0으로.
+         이동량의 기울기가 작아서 배경이 압축돼도 3% 수준 — 줄무늬 배경도 뭉개지지 않는다. */
+      const gu = smooth(0.03, 0.11, u);
+      const win = 1 - smooth(0.185, 0.97, u);
+      const shift = pinch * fw * 0.5 * vp * gu * win;  /* 픽셀 단위, 얼굴 폭 비율 */
+      if (shift < 0.35) continue;
+      const sxF = x + (dx > 0 ? shift : -shift);
+      if (sxF < 0 || sxF > W - 1) continue;
+      const xa = Math.floor(sxF), xb = Math.min(W - 1, xa + 1), fx = sxF - xa;
       const pa = (row + xa) * 4, pb = (row + xb) * 4, p = i * 4;
-      const w = vp * mw;
+      const w = Math.min(1, vp * (0.35 + 0.65 * gu));
+      if (w < 0.02) continue;
       for (let c = 0; c < 3; c++) {
         const v = s[pa + c] + (s[pb + c] - s[pa + c]) * fx;
         d[p + c] = d[p + c] + (v - d[p + c]) * w;
@@ -1596,9 +1767,9 @@ function flattenGlabella(canvas, face, rois, k, featC) {
   return canvas;
 }
 
-/* (v29 함수 — 참조 호환용 별칭. 실제 호출은 taperLowerFace) */
-function warpLowerFace(srcCanvas, face, k, maskArr) {
-  return taperLowerFace(srcCanvas, face, k, maskArr);
+/* (v31 함수 — 참조 호환용 별칭. 실제 호출은 taperLowerFace) */
+function warpLowerFace(srcCanvas, face, rois, k, maskArr) {
+  return taperLowerFace(srcCanvas, face, rois, k, maskArr);
 }
 
 function buildAfterCanvas() {
@@ -1617,7 +1788,9 @@ function buildAfterCanvas() {
 
   const maskA = mk.data;
   const protect = mk.protect || new Float32Array(N);
-  const guards = buildGuards(W, H, face, rois);
+  const GD = buildGuards(W, H, face, rois);
+  const guards = GD.g;
+  const beard = GD.beard;          /* v31 수염 밴드 (0..1) */
 
   const img = ctx.getImageData(0, 0, W, H);
   const d = img.data;
@@ -1627,13 +1800,21 @@ function buildAfterCanvas() {
     Y[i] = y; CR[i] = d[p] - y; CB[i] = d[p + 2] - y;
   }
 
-  /* ── 시술 조합 → 작업 강도 (v29: 한 개만 골라도 1초에 구분되는 세기) ── */
-  const sSkin = clamp(A.skin + 0.55 * A.tex + 0.40 * A.red + 0.25 * A.volume, 0, 1);
-  const sEye  = clamp(A.eye + 0.55 * A.lift + 0.35 * A.volume, 0, 1);
-  const sLift = clamp(A.lift + 0.50 * A.volume + 0.25 * A.skin, 0, 1);
-  const sTone = clamp(A.tone + 0.35 * A.skin, 0, 1);
-  const sPore = clamp(A.pore + 0.30 * A.tex, 0, 1);
-  const sFold = clamp(A.fold + 0.25 * A.volume, 0, 1);
+  /* ── 시술 조합 → 작업 강도 (v31: 시술군끼리 섞이지 않게 분리) ──
+     v30은 sEye에 lift가, sLift에 피부 시술이, sSkin에 필러 볼륨이 섞여서
+     '고르지 않은 부위까지' 변했다. 이제 각 강도는 자기 시술군에서만 나온다. */
+  const sSkin = clamp(A.skinTx + 0.30 * A.tex + 0.25 * A.red, 0, 1);   /* 피부 시술군만 */
+  const sEye  = clamp(A.eye, 0, 1);                                     /* 눈밑 시술만 */
+  const sLift = clamp(A.lift, 0, 1);                                    /* 리프팅만 */
+  const sTone = clamp(A.tone + 0.30 * A.skinTx, 0, 1);
+  const sPore = clamp(A.pore + 0.25 * A.tex, 0, 1);
+  const sFold = clamp(A.fold, 0, 1);
+
+  /* 시술군별 담당 구역 — 모든 보정은 이 마스크 안에서만 */
+  const ZONE = buildZones(W, H, face, rois, A, maskA);
+  const zAll = ZONE.all;          /* 지금 고른 시술들이 담당하는 구역 전체 */
+  const zSkin = ZONE.skin;        /* 피부 시술군 = 얼굴 전체 (없으면 null) */
+  const zLift = ZONE.lift;        /* 리프팅 = 하관·턱선·이중턱 (없으면 null) */
 
   /* 다중 스케일 — 결 / 잡티 / 그늘 */
   const rs = (k) => Math.max(2, Math.round(fw * k));
@@ -1686,18 +1867,22 @@ function buildAfterCanvas() {
   const GAMMA = 1 / 1.11;
   const GLUT = new Float32Array(256);
   for (let v = 0; v < 256; v++) GLUT[v] = 255 * Math.pow(Math.max(4, v) / 255, GAMMA);
-  const kBright = clamp((0.06 + 0.94 * Math.max(sSkin, sTone * 0.9)) * 1.12, 0, 0.98); /* 밝기 — 고른 시술만 */
-  const kTex  = clamp((0.32 + 0.52 * Math.max(sSkin, A.tex, sPore)) * 1.22, 0, 0.99);     /* 결·모공 */
-  const kSpot = clamp(0.58 + 0.30 * Math.max(sSkin, sTone), 0, 0.95);                     /* 잡티 */
-  const kRedB = clamp((0.60 + 0.32 * A.red) * 1.12, 0, 1);                                 /* 국소 붉은 얼룩 */
-  const kRedT = clamp((0.26 + 0.46 * Math.max(sSkin, sTone)) * 1.12, 0, 1);                /* 전체 붉은기 */
+  const kBright = clamp((0.05 + 0.95 * Math.max(sSkin, sTone * 0.9)) * 1.15, 0, 0.98); /* 밝기 — 피부 시술만 */
+  const kTex  = clamp((0.08 + 0.92 * Math.max(sSkin, A.tex, sPore)) * 1.12, 0, 0.99);     /* 결·모공 */
+  const kSpot = clamp(0.12 + 0.86 * Math.max(sSkin, sTone), 0, 0.95);                     /* 잡티 */
+  const kRedB = clamp((0.35 + 0.55 * A.red) * 1.12, 0, 1);                                 /* 국소 붉은 얼룩 */
+  const kRedT = clamp((0.10 + 0.85 * Math.max(sSkin, sTone)) * 1.12, 0, 1);                /* 전체 붉은기 */
 
-  /* (1) 피부 본처리 — 밝기·결·색 */
-  if (!EXP.includes('nostep1')) for (let i = 0, p = 0; i < N; i++, p += 4) {
+  /* (1) 피부 본처리 — 밝기·결·색.
+     v31: 피부 시술군(피코·스킨보톡스·리쥬란·쥬베룩·포텐자)이 없으면 아예 돌지 않는다.
+     눈밑·보톡스·리프팅만 골랐을 때 볼·이마·턱의 본래 톤·결을 그대로 두기 위해서다. */
+  if (sSkin > 0.01 && !EXP.includes('nostep1')) for (let i = 0, p = 0; i < N; i++, p += 4) {
     const m0 = maskA[i] / 255;
     if (m0 < 0.02) continue;
     const pv = protect[i];
     if (pv > 0.985) continue;
+    const zw = zSkin ? zSkin[i] : zAll[i];       /* 피부 시술 구역 밖은 안 건드린다 */
+    if (zw < 0.02) continue;
     const g = guards[i];
     const y = Y[i], x0 = i % W, y0 = (i / W) | 0;
     const ratio = Yg[i] > 8 ? y / Yg[i] : 1;
@@ -1708,24 +1893,29 @@ function buildAfterCanvas() {
     const redLip = CR[i] - CRn[i];
     const lipK = (redLip > 8 && y < Yn[i] * 1.02) ? smooth(8, 16, redLip) : 0;
     const keepOut = (0.08 + 0.92 * featK) * (1 - 0.85 * lipK);
-    const w = m0 * (1 - pv * 0.96) * (0.35 + 0.65 * g) * sk * (0.10 + 0.90 * hw) * keepOut;
+    const bd = beard[i];                            /* 수염 밴드 가중 (0..1) */
+    const w = m0 * (1 - pv * 0.96) * (0.35 + 0.65 * g) * sk * (0.10 + 0.90 * hw) * keepOut *
+      Math.min(1, zw * 1.6);
     if (w < 0.02) continue;
     const hw2 = 0.25 + 0.75 * hw;
+    /* 수염이 있는 자리에서는 '결 블러'를 멈춘다 — 보톡스·피코를 같이 골라도
+       콧수염·턱수염이 회색으로 번지지 않게. 밝기만 살짝 올리고 대비는 보존. */
+    const texBeard = 1 - 0.86 * bd;
 
     let ny = y;
     /* (a) 밝기 — 감마로 들고, 밝은 하이라이트는 건드리지 않는다 */
     const br = GLUT[y < 4 ? 4 : (y > 255 ? 255 : y | 0)];
-    if (br > y) ny += Math.min(br - y, 30) * kBright * (1 - smooth(160, 215, y));
+    if (br > y) ny += Math.min(br - y, 30) * kBright * (1 - smooth(160, 215, y)) * (1 - 0.85 * bd);
     /* (b) 결 — 모공·잔주름만 눌러 고르게. 수염·모공 덩어리·진한 점은 그대로 둔다 */
     const dev = y - Ym[i];
     const dev2 = y - Y2[i];
     const edgeK = smooth(9, 26, Math.max(Math.abs(dev), Math.abs(dev2) * 0.8));
     const dotK = dev < -7 ? clamp(1 - (-dev - 7) / 13, 0, 1) : 1;   /* 수염·진한 잡티는 올리지 않는다 */
-    ny -= dev * kTex * hw2 * (1 - edgeK) * dotK;
-    ny -= dev2 * 0.34 * hw2 * (1 - edgeK) * Math.max(sSkin, sPore) * dotK;
+    ny -= dev * kTex * hw2 * (1 - edgeK) * dotK * texBeard;
+    ny -= dev2 * 0.34 * hw2 * (1 - edgeK) * Math.max(sSkin, sPore) * dotK * texBeard;
     /* (c) 작은 그늘은 살짝만 채워 얼굴이 평평해지지 않게 */
     const dip = Yn[i] - y;
-    if (dip > 1.5 && dip < 12 && y < 204) ny += (dip - 1.5) * 0.34 * hw2 * (1 - smooth(186, 204, y));
+    if (dip > 1.5 && dip < 12 && y < 204) ny += (dip - 1.5) * 0.34 * hw2 * (1 - smooth(186, 204, y)) * texBeard;
 
     if (ny > 252) ny = 252; else if (ny < 3) ny = 3;
     Y[i] = y + (ny - y) * w;
@@ -1740,21 +1930,21 @@ function buildAfterCanvas() {
     const clean = clamp(Math.min(crClean, refCr) - 2, 16, 60);
     if (ncr > clean) ncr -= (ncr - clean) * kRedT;
     ncb *= 1 - 0.03 * sSkin;
-    const cw = w * (0.50 + 0.50 * hw) * dotK;
+    const cw = w * (0.50 + 0.50 * hw) * dotK * (1 - 0.68 * bd);   /* 수염 자리 색보정은 줄인다 */
     CR[i] += (ncr - CR[i]) * cw;
     CB[i] += (ncb - CB[i]) * cw;
 
     /* (e) 잡티·톤 — 색 얼룩의 편차를 줄인다(톤·결 시술의 핵심 변화). 경계는 dotK·keepOut이 지킨다 */
     if (sTone > 0.04) {
       const dcr = CR[i] - CRn[i], dcb = CB[i] - CBn[i];
-      const kk = w * (0.30 + 0.55 * sTone) * dotK;
+      const kk = w * (0.30 + 0.55 * sTone) * dotK * (1 - 0.62 * bd);
       CR[i] -= dcr * kk * 0.85;
       CB[i] -= dcb * kk * 0.7;
     }
   }
 
   /* (2) 주름·미간·눈가·팔자 — 어두운 선만 올려 펴기 (간이 모드도 동일) */
-  const kL = clamp(0.92 + 0.32 * Math.max(A.wrinkle, A.lift, A.volume, A.skin, A.fold), 0, 1.3);
+  const kL = clamp(0.92 + 0.32 * Math.max(A.wrinkle, A.tex, A.tone, A.fold, A.pore), 0, 1.3);
   /* 이마는 랜드마크 10번이 머리카락까지 잡혀 ROI가 위로 뜰 수 있다 → 눈썹 기준으로 다시 잡는다 */
   const browY = (rois.anchor && rois.anchor.browY) || (face.cy - fh * 0.15);
   const foreBand = {
@@ -1762,17 +1952,24 @@ function buildAfterCanvas() {
     y0: browY - fh * 0.21, y1: browY - fh * 0.015
   };
   const lineItems = [];
-  if (A.wrinkle > 0 || sSkin > 0.25) {
+  /* v31 — 고른 시술이 담당하는 선만 편다.
+     v30은 피부 시술 하나만 골라도 눈가·팔자·입가까지 같이 펴서
+     '고른 적 없는 부위'가 변했다. */
+  if (A.wrinkle > 0) {                                  /* 보톡스: 이마·미간·눈가 */
     lineItems.push({ r: foreBand, axis: 'v', kx: 1.10, ky: 1.10, k: 1.18 * kL });
     lineItems.push({ r: rois.glabella, axis: 'h', kx: 1.60, ky: 1.55, k: 1.20 * kL });
-  }
-  if (A.wrinkle > 0 || A.volume > 0.1 || A.lift > 0.2 || sSkin > 0.3) {
     lineItems.push({ r: rois.crowL, axis: 'b', kx: 1.60, ky: 1.60, k: 1.0 * kL });
     lineItems.push({ r: rois.crowR, axis: 'b', kx: 1.60, ky: 1.60, k: 1.0 * kL });
-    lineItems.push({ r: rois.nasoL, axis: 'b', kx: 1.16, ky: 1.28, k: 1.0 * kL });
-    lineItems.push({ r: rois.nasoR, axis: 'b', kx: 1.16, ky: 1.28, k: 1.0 * kL });
   }
-  /* 팔자 깊은 골 — 필러·쥬베룩·인모드가 고르면 한 번 더 강하게 편다 */
+  if (sSkin > 0.30) {                                   /* 피부 시술: 얼굴 전체 잔주름 */
+    lineItems.push({ r: foreBand, axis: 'v', kx: 1.05, ky: 1.05, k: 0.95 * kL });
+    lineItems.push({ r: rois.glabella, axis: 'h', kx: 1.55, ky: 1.50, k: 0.95 * kL });
+    lineItems.push({ r: rois.crowL, axis: 'b', kx: 1.60, ky: 1.60, k: 0.95 * kL });
+    lineItems.push({ r: rois.crowR, axis: 'b', kx: 1.60, ky: 1.60, k: 0.95 * kL });
+    lineItems.push({ r: rois.nasoL, axis: 'b', kx: 1.16, ky: 1.28, k: 0.85 * kL });
+    lineItems.push({ r: rois.nasoR, axis: 'b', kx: 1.16, ky: 1.28, k: 0.85 * kL });
+  }
+  /* 팔자 깊은 골 — 필러·쥬베룩이 고르면 한 번 더 강하게 편다 */
   if (sFold > 0.05) {
     lineItems.push({ r: rois.nasoL, axis: 'b', kx: 1.30, ky: 1.38, k: 1.05 * sFold });
     lineItems.push({ r: rois.nasoR, axis: 'b', kx: 1.30, ky: 1.38, k: 1.05 * sFold });
@@ -1849,9 +2046,44 @@ function buildAfterCanvas() {
     }
   }
 
+  /* (3b) 이중턱 그늘 리프팅 (v31)
+     리프팅 시술에서 "턱선이 갸름해졌다"가 폰 화면에서도 보이려면 윤곽(가로)만으로는 부족하다.
+     턱끝 아래·턱선 안쪽의 '그늘'을 국소적으로 밝혀 접힌 이중턱을 편다.
+     세로로 당기지 않으므로(픽셀 이동 없음) 목 주름이 새로 생기지 않는다. */
+  if (sLift > 0.02 && !EXP.includes('nostep3b')) {
+    const chinLine = (a0 && a0.chinY) || face.bottom;
+    const bands = [
+      buildSubmentalMask(W, H, face, rois, 0.055, 0.085),   /* 턱끝 바로 아래 */
+      buildSubmentalMask(W, H, face, rois, -0.030, 0.070)   /* 턱선 안쪽·하관 */
+    ].filter(Boolean);
+    /* 기준 톤 — 턱 앞면(얼굴 안)의 맑은 톤. 목·그늘이 이 선을 넘지 않는다 */
+    const refTone = boxMean(Yn, face.cx, chinLine - fh * 0.055, fw * 0.26, fh * 0.045) || (cL.y + cR.y) / 2;
+    const tgtTone = clamp(refTone * 0.995, 55, 232);
+    for (let i = 0; i < N; i++) {
+      const w0 = Math.max(bands[0] ? bands[0][i] : 0, bands[1] ? bands[1][i] : 0);
+      if (w0 < 0.03) continue;
+      const p = i * 4;
+      /* 피부가 아닌 곳(옷깃·머리)은 건드리지 않는다 */
+      if (maskA[i] < 24 && !isSkin(d[p], d[p + 1], d[p + 2])) continue;
+      const skinOk = 0.15 + 0.85 * skinSoft[i];
+      const y = Y[i];
+      let ny = y;
+      const dark = tgtTone - Yn[i];
+      if (dark > 1.2) ny += Math.min(dark, 30) * 0.72 * sLift;   /* 그늘만 올린다 */
+      /* 접힌 선·들뜬 결은 국소 톤으로 평탄화 */
+      ny += (Y2[i] - ny) * 0.42 * sLift;
+      ny += (Yn[i] - ny) * 0.22 * sLift;
+      const w = w0 * skinOk * (0.45 + 0.55 * guards[i]);
+      if (w < 0.02) continue;
+      Y[i] = y + (ny - y) * Math.min(1, w);
+    }
+  }
+
   for (let i = 0, p = 0; i < N; i++, p += 4) {
     const y = Y[i], r = y + CR[i], b = y + CB[i];
     const g = (y - 0.299 * r - 0.114 * b) / 0.587;
+    /* 안 바뀐 픽셀은 원본 바이트를 그대로 둔다(반올림 오차로도 번지지 않게) */
+    if (Math.abs(r - d[p]) < 0.5 && Math.abs(g - d[p + 1]) < 0.5 && Math.abs(b - d[p + 2]) < 0.5) continue;
     d[p] = r < 0 ? 0 : r > 255 ? 255 : r;
     d[p + 1] = g < 0 ? 0 : g > 255 ? 255 : g;
     d[p + 2] = b < 0 ? 0 : b > 255 ? 255 : b;
@@ -1863,44 +2095,36 @@ function buildAfterCanvas() {
 
   /* (4) 윤곽 — 볼 하이라이트와 '턱밑 그늘 채우기'만. 어두운 선을 덧칠하지 않는다 (v30)
      v29까지는 랜드마크 턱선·옆볼에 검은 스트로크를 multiply로 그려 넣어, 볼·광대 바깥과 턱에
-     시커먼 자국이 남았다(정현님 지적). 이제 음영은 '더하기'만 한다 — 조명을 올려 그늘을 옅게. */
-  if ((sLift > 0.05 || A.volume > 0.05) && !EXP.includes('nostep4')) {
-    const paint = (cx, cy, rx, ry, stops, comp, alpha, useMask) => {
+     시커먼 자국이 남았다(정현님 지적). 이제 음영은 '더하기'만 한다 — 조명을 올려 그늘을 옅게.
+     v31: 리프팅 구역(zLift) 밖으로 새지 않게 마음을 두 번 한다. */
+  if (sLift > 0.05 && !EXP.includes('nostep4')) {
+    const liftMaskC = ZONE.liftCanvas ? maskCompose(ZONE.liftCanvas, maskSoftC) : maskSoftC;
+    const paint = (cx, cy, rx, ry, stops, comp, alpha) => {
       const layer = radialLayer(scratch, cx, cy, rx, ry, stops);
-      if (useMask !== false) {
-        const s = layer.getContext('2d');
-        s.globalCompositeOperation = 'destination-in';
-        s.drawImage(maskSoftC, 0, 0);
-        s.globalCompositeOperation = 'source-over';
-      }
+      const s = layer.getContext('2d');
+      s.globalCompositeOperation = 'destination-in';
+      s.drawImage(liftMaskC, 0, 0);
+      s.globalCompositeOperation = 'source-over';
       ctx.save();
       ctx.globalCompositeOperation = comp;
       ctx.globalAlpha = alpha;
       ctx.drawImage(layer, 0, 0);
       ctx.restore();
     };
-    const lightAmt = 0.18 + 0.22 * sLift;
+    const lightAmt = 0.12 + 0.16 * sLift;
     [rois.cheekL, rois.cheekR].forEach(r => {
       if (!r) return;
-      const cx = (r.x0 + r.x1) / 2, cy = (r.y0 + r.y1) / 2 - fh * 0.030;
-      paint(cx, cy, (r.x1 - r.x0) * 1.55, (r.y1 - r.y0) * 1.65, [
+      const cx = (r.x0 + r.x1) / 2, cy = (r.y0 + r.y1) / 2 + fh * 0.010;
+      paint(cx, cy, (r.x1 - r.x0) * 1.50, (r.y1 - r.y0) * 1.55, [
         [0, 'rgba(255,251,246,.85)'],
         [0.55, 'rgba(255,249,242,.36)'],
         [1, 'rgba(255,247,240,0)']
       ], 'soft-light', lightAmt);
     });
-    /* 턱밑 — 이중턱 그늘을 '채운다'(밝힌다). 아래로 갈수록 부드럽게 0이 되어 경계선이 없고,
-       목 주름은 건드리지 않는다(주름이 진해지거나 늘어나면 안 됨) */
-    const chinY2 = (a0 && a0.chinY) || face.bottom;
-    paint(face.cx, chinY2 + fh * 0.012, fw * 0.34, fh * 0.098, [
-      [0, 'rgba(255,248,242,.55)'],
-      [0.55, 'rgba(255,246,238,.34)'],
-      [1, 'rgba(255,244,236,0)']
-    ], 'soft-light', 0.16 + 0.20 * sLift, false);
   }
 
-  /* (5) 광채 */
-  if (!EXP.includes('nostep5')) {
+  /* (5) 광채 — 피부 시술군에서만 (눈밑·리프팅만 골랐을 때 얼굴 전체가 빛나지 않게) */
+  if (sSkin > 0.02 && zSkin && !EXP.includes('nostep5')) {
     const bloom = blurCopy(out, Math.max(4, fw * 0.040));
     const bctx = bloom.getContext('2d');
     const bImg = bctx.getImageData(0, 0, W, H);
@@ -1909,34 +2133,46 @@ function buildAfterCanvas() {
       const y = 0.299 * bd[p] + 0.587 * bd[p + 1] + 0.114 * bd[p + 2];
       const k = clamp((y - 158) / 100, 0, 1) * 0.9;
       bd[p] *= k; bd[p + 1] *= k; bd[p + 2] *= k;
-      bd[p + 3] = clamp(y - 150, 0, 105) * 1.9 * (0.3 + 0.7 * guards[i]);
+      bd[p + 3] = clamp(y - 150, 0, 105) * 1.9 * (0.3 + 0.7 * guards[i]) * zSkin[i];
     }
     bctx.putImageData(bImg, 0, 0);
     const soft = maskCompose(bloom, maskSoftC);
     ctx.save();
     ctx.globalCompositeOperation = 'screen';
-    ctx.globalAlpha = 0.06 + 0.05 * A.skin;
+    ctx.globalAlpha = 0.05 + 0.06 * A.skinTx;
     ctx.drawImage(soft, 0, 0);
     ctx.restore();
   }
 
-  /* (6) 마무리 — 이목구비는 원본 그대로 되살린다 */
-  const satC = mkCanvas(W, H, true);
-  const sctx = satC.getContext('2d');
-  sctx.filter = 'saturate(1.03)';
-  sctx.drawImage(out, 0, 0);
-  sctx.filter = 'none';
-  const satMasked = maskCompose(satC, blurCopy(mk.canvas, Math.max(2, fw * 0.012)));
+  /* (6) 마무리 — 이목구비는 원본 그대로 되살린다.
+     v31: 피부 시술군이 없으면 톤·채도 단계를 건너뛰고, 바뀐 구역만 원본 위에 얹는다. */
   const fid = mkCanvas(W, H, true);
   const fctx = fid.getContext('2d');
   fctx.drawImage(src, 0, 0);
-  fctx.drawImage(satMasked, 0, 0);
+  if (zSkin && ZONE.skinCanvas) {
+    const satC = mkCanvas(W, H, true);
+    const sctx = satC.getContext('2d');
+    sctx.filter = 'saturate(1.03)';
+    sctx.drawImage(out, 0, 0);
+    sctx.filter = 'none';
+    const satMask = maskCompose(blurCopy(mk.canvas, Math.max(2, fw * 0.012)), ZONE.skinCanvas);
+    fctx.drawImage(maskCompose(satC, satMask), 0, 0);
+    /* 얼굴 마스크 밖(턱밑 목)의 이중턱 리프팅도 살린다 — 피부 시술과 같이 골랐을 때 */
+    if (zLift) fctx.drawImage(maskCompose(out, ZONE.liftCanvas), 0, 0);
+  } else {
+    /* 피부 시술은 없고 다른 군만 골랐다 — 3b에서 고친 턱밑(얼굴 밖)도 살려야 하므로
+       바뀐 레이어를 구역 마스크로 얹는다 */
+    const zc = ZONE.canvas || null;
+    fctx.drawImage(zc ? maskCompose(out, zc) : out, 0, 0);
+    /* 3b는 얼굴 마스크 밖(턱밑 목)까지 간다 — 그 밴드만 따로 */
+    if (zLift) fctx.drawImage(maskCompose(out, ZONE.liftCanvas), 0, 0);
+  }
   if (mk.feat && !EXP.includes('nostep6')) fctx.drawImage(maskCompose(src, mk.feat), 0, 0);
 
-  /* (7) 하관 워프 — 리프팅·볼륨 시술이면 턱선이 실제로 좁아지고 올라간다 */
+  /* (7) 하관 워프 — 리프팅 시술이면 턱선이 실제로 좁아진다 (v31: 최대 15.5%) */
   let fin = fid;
   if (sLift > 0.02 && !EXP.includes('nostep7')) {
-    fin = taperLowerFace(fid, face, clamp(sLift * 0.85, 0, 1), maskA);
+    fin = taperLowerFace(fid, face, rois, clamp(sLift, 0, 1), maskA);
   }
 
   /* (8) 미간 11자 세로주름 — 복원 뒤 마지막에 한 번 더 (v30) */
@@ -2009,6 +2245,7 @@ function drawPreview() {
 
   applyClip();
   drawZooms();
+  if (DEBUG) { window.__faSrc = S.src; window.__faAfter = afterCanvas(); window.__faRois = S.rois; }
 }
 
 function zoomBox(key) {
