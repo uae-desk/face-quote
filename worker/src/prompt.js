@@ -76,20 +76,26 @@ const T = {
   thread: {
     ko: '실리프팅',
     zone: 'outer cheek and jawline',
-    effect: 'a clear upward lift along the jawline and outer cheek: the jowls are pulled up, the lower face is narrower and the jaw edge is a crisp line.',
-    avoid: 'No pulled, tight or windswept look, no dimpling, no change in face width or cheek volume.'
+    effect:
+      'a clear upward lift along the jawline and outer cheek: the jowls are pulled up, the lower face is visibly narrower and the jaw edge is a crisp line, ' +
+      'with the corner of the mouth and the outer cheek sitting 3-5 mm higher than in the original.',
+    avoid: 'No pulled, tight or windswept look, no dimpling, no change in upper-face width, no change in cheek volume.'
   },
   filler_naso: {
     ko: '팔자 필러',
-    zone: 'nasolabial folds',
-    effect: 'restore volume along the fold so its shadow fades to a much shallower crease and the mid-face looks supported.',
-    avoid: 'Do not add cheek volume, do not lift the mid-face, do not erase the folds \u2014 they should remain as faint lines.'
+    zone: 'nasolabial folds, from the side of the nose down to the corner of the mouth',
+    effect:
+      'restore volume along the fold so its shadow becomes at least 70% lighter: the groove turns into a shallow, soft crease instead of a cut line, ' +
+      'and the light on the mid-face runs continuously from the cheek into the upper lip.',
+    avoid: 'Do not add cheek volume, do not lift the mid-face, do not erase the folds completely \u2014 a faint line must remain, and the upper lip must not look puffy.'
   },
   juvelook: {
     ko: '쥬베룩 볼륨',
     zone: 'cheek and temple skin quality',
-    effect: 'the skin looks firmer, denser and finer, with smaller-looking pores and a tighter surface.',
-    avoid: 'No volume addition, no whitening, no change in facial contours.'
+    effect:
+      'the mid-face looks replumped and supported: the cheek volume lost under the cheekbone comes back, the hollow beside the nose fills slightly, ' +
+      'and at the same time the skin looks firmer, denser and finer, with smaller-looking pores and a tighter surface.',
+    avoid: 'No whitening, no change in jaw contour, no over-filled or puffy cheek.'
   },
   pico: {
     ko: '피코토닝',
@@ -231,6 +237,49 @@ export function buildPrompt({ treatments, intensity = 'strong', aspectRatio = '3
     notes.forEach(n => lines.push(n));
     lines.push('');
   }
+
+  /* v29 — 리프팅 계열은 '얼굴 윤곽 자체'가 바뀌어야 한다(이전 버전에서 가장 약했던 부분) */
+  const LIFT_KEYS = ['ulthera', 'shurink', 'inmode', 'thread'];
+  const liftSel = keys.filter(k => LIFT_KEYS.includes(k));
+  if (liftSel.length) {
+    lines.push('LOWER-FACE LIFT \u2014 THE SILHOUETTE MUST CHANGE (this is the point of these treatments)');
+    lines.push(
+      '- Compare the face outline, not just the skin: the widest point of the lower face must become narrower than in the original, ' +
+      'roughly 6-10% narrower at the jaw angle on both sides, and the chin-to-neck line must become a clean, sharp angle instead of a soft slope.'
+    );
+    lines.push(
+      '- The soft tissue hanging below the jawbone and under the chin (double-chin fullness, jowls beside the mouth) is drawn up and back: in the after photo there is no rounded pad under the chin, ' +
+      'no shadow under the jaw, and the jawbone edge reads as one continuous line from the ear to the chin.'
+    );
+    lines.push(
+      '- The cheek mass sits slightly higher and flatter, the nasolabial shadow is lighter, and the mouth corners sit no lower than in the original.'
+    );
+    lines.push(
+      '- This is a contour change, not a blur: keep the same skin texture, the same stubble and the same beard shadow on the jaw, and keep the ears, sideburns and hairline in exactly the same place. ' +
+      'The result must look like the same man photographed after a real lifting course \u2014 slimmer, tighter lower face, same face.'
+    );
+    lines.push('');
+  }
+
+  lines.push('MEASURABLE MINIMUM (a treated area that still looks like the original is a failed result)');
+  const MINIMUM = {
+    eye_fat: '- under-eye: the fat bulge and the dark crescent are gone; that strip now matches the cheek brightness (no grey band left).',
+    eye_filler: '- tear trough: the hollow is filled level with the cheek; no groove shadow remains in normal room light.',
+    eye_rejuran: '- under-lash skin: fine crepe lines gone; surface reads dense and even at 100% zoom.',
+    botox3: '- forehead and glabella: every horizontal forehead line and both vertical frown lines are flattened; at rest the skin is smooth, not just softened.',
+    shurink: '- jaw: the jawline is drawn in and up; the soft pad under the chin is smaller and the neck angle sharper.',
+    ulthera: '- lower face: the jawline is a slim V, the jowl beside the mouth is lifted, and the double chin under the jaw is reduced to a flat plane.',
+    inmode: '- submental: the fullness under the chin is visibly smaller and the jaw-to-neck line is a defined edge.',
+    thread: '- outer cheek and jaw: lifted upward; the lower face is narrower and the jaw edge crisp.',
+    filler_naso: '- nasolabial fold: shadow reduced by at least 70%, a faint soft line only.',
+    juvelook: '- mid-face: cheek support restored and skin finer; the hollow beside the nose is shallower.',
+    pico: '- tone: redness and scattered spots cleared across cheeks and nose; the whole face reads 1-1.5 shades brighter and more even.',
+    potenza: '- pores and shallow scars on the cheeks and beside the nose are visibly smaller and flatter.',
+    rejuran: '- dehydration lines and fine creases on the cheeks and lower face are clearly softened; skin looks plumper.',
+    skintox: '- T-zone pores refined and shine cut; the skin looks matte and tight.'
+  };
+  keys.forEach(k => { if (MINIMUM[k]) lines.push(MINIMUM[k]); });
+  lines.push('');
 
   lines.push('HOW MUCH');
   lines.push(INTENSITY_TEXT[intensity] || INTENSITY_TEXT.strong);

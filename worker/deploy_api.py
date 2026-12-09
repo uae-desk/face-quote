@@ -28,7 +28,7 @@ import uuid
 ROOT = pathlib.Path(__file__).resolve().parent
 ACCOUNT_ID = os.environ.get("CF_ACCOUNT_ID", "a3e86954b5d5564a0bfc5640da4d290e")
 TOKEN = os.environ.get("CLOUDFLARE_API_TOKEN", "")
-MODULES = ["index.js", "prompt.js", "providers.js", "quota.js"]
+MODULES = ["index.js", "prompt.js", "providers.js", "quota.js", "vision.js", "legal.js"]
 API = "https://api.cloudflare.com/client/v4"
 
 

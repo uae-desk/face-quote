@@ -10,6 +10,11 @@
 
    상태: { d:'YYYY-MM-DD'(두바이), t:오늘 총 생성 수, s:오늘 지출 USD, ip:{해시:횟수} }
    IP는 원문을 저장하지 않고 SHA-256 앞 16자만 저장한다.
+
+   v29: 비전 '분석'(/api/analyze)은 이미지 '생성'과 단가·한도가 완전히 달라서
+   카운터를 따로 둔다(저장 키 'a'). 생성 카운터('s')와 섞이지 않으므로
+   기존 이미지 시뮬레이션의 무료 횟수·지출 상한이 분석 호출로 잠식되지 않는다.
+     분석 상태: { d, t:오늘 분석 수, s:오늘 분석 지출 USD, ip:{해시:횟수} }
    ───────────────────────────────────────────────────────────── */
 
 const DUBAI_OFFSET_MS = 4 * 3600 * 1000; // Asia/Dubai = UTC+4, 서머타임 없음
@@ -40,7 +45,11 @@ export class Quota {
     const url = new URL(request.url);
     const route = url.pathname;
 
-    if (route === '/stats') return this.#json(await this.#load(true));
+    if (route === '/stats') {
+      const gen = await this.#load(true);
+      const ana = await this.#loadA(true);
+      return this.#json({ ...gen, at: ana.t, as: ana.s, aip: ana.ip });
+    }
 
     let body = {};
     if (request.method === 'POST') {
@@ -48,6 +57,9 @@ export class Quota {
       if (route === '/reserve') return this.#json(await this.#reserve(body));
       if (route === '/refund') return this.#json(await this.#refund(body));
       if (route === '/peek') return this.#json(await this.#peek(body));
+      if (route === '/reserve_a') return this.#json(await this.#reserveA(body));
+      if (route === '/refund_a') return this.#json(await this.#refundA(body));
+      if (route === '/peek_a') return this.#json(await this.#peekA(body));
     }
     return new Response('not found', { status: 404 });
   }
@@ -104,6 +116,63 @@ export class Quota {
     st.s = Math.max(0, Math.round((st.s - priceUsd) * 1e6) / 1e6);
     await this.state.storage.put('s', st);
     return { ok: true, remaining: Math.max(0, freePerDay - (st.ip[ip] || 0)), usedTotal: st.t, spendUsd: st.s };
+  }
+
+  /* ── 비전 분석 카운터 (v29) ───────────────────────────────── */
+
+  async #loadA(reset) {
+    const day = dayKeyDubai();
+    let st = await this.state.storage.get('a');
+    if (!st || st.d !== day) {
+      st = { d: day, t: 0, s: 0, ip: {} };
+      if (reset) await this.state.storage.put('a', st);
+    }
+    st.ip = st.ip || {};
+    return st;
+  }
+
+  async #reserveA({ ip = 'unknown', freePerDay = 3, globalBudget = 50, priceUsd = 0.0006, spendCapUsd = 0.2 }) {
+    const st = await this.#loadA(false);
+    const used = st.ip[ip] || 0;
+    const resetAt = nextResetIso();
+
+    if (globalBudget > 0 && st.t >= globalBudget) {
+      return { ok: false, reason: 'budget', remaining: 0, usedTotal: st.t, resetAt };
+    }
+    if (spendCapUsd > 0 && st.s + priceUsd > spendCapUsd) {
+      return { ok: false, reason: 'spend', remaining: Math.max(0, freePerDay - used), usedTotal: st.t, resetAt };
+    }
+    if (freePerDay > 0 && used >= freePerDay) {
+      return { ok: false, reason: 'quota', remaining: 0, usedTotal: st.t, resetAt };
+    }
+
+    st.ip[ip] = used + 1;
+    st.t += 1;
+    st.s = Math.round((st.s + priceUsd) * 1e6) / 1e6;
+    await this.state.storage.put('a', st);
+
+    return { ok: true, remaining: Math.max(0, freePerDay - st.ip[ip]), usedTotal: st.t, spendUsd: st.s, resetAt };
+  }
+
+  async #refundA({ ip = 'unknown', priceUsd = 0.0006, freePerDay = 3 }) {
+    const st = await this.#loadA(false);
+    if (st.ip[ip]) st.ip[ip] = Math.max(0, st.ip[ip] - 1);
+    st.t = Math.max(0, st.t - 1);
+    st.s = Math.max(0, Math.round((st.s - priceUsd) * 1e6) / 1e6);
+    await this.state.storage.put('a', st);
+    return { ok: true, remaining: Math.max(0, freePerDay - (st.ip[ip] || 0)), usedTotal: st.t, spendUsd: st.s };
+  }
+
+  async #peekA({ ip = 'unknown', freePerDay = 3 }) {
+    const st = await this.#loadA(false);
+    return {
+      ok: true,
+      remaining: Math.max(0, freePerDay - (st.ip[ip] || 0)),
+      freePerDay,
+      usedTotal: st.t,
+      spendUsd: st.s,
+      resetAt: nextResetIso()
+    };
   }
 
   async #peek({ ip = 'unknown', freePerDay = 2 }) {

@@ -1167,19 +1167,23 @@ function radialLayer(scratch, cx, cy, rx, ry, stops) {
   return scratch;
 }
 
-/* 시술 조합 → 보정 강도 */
+/* 시술 조합 → 보정 강도 (v29: 14종 전부 '눈에 띄는' 채널을 갖게) */
 function strengthMap(T) {
   const on = (k) => !!T[k];
-  const skin = Math.min(1, (on('pico') ? .55 : 0) + (on('skintox') ? .5 : 0) + (on('rejuran') ? .32 : 0) + (on('juvelook') ? .22 : 0) + (on('potenza') ? .24 : 0));
-  const lift = on('ulthera') ? 1 : on('thread') ? .85 : on('shurink') ? .62 : on('inmode') ? .55 : 0;
-  const eye = on('eye_fat') ? 1 : on('eye_filler') ? .8 : on('eye_rejuran') ? .55 : 0;
-  const volume = on('juvelook') ? .8 : on('filler_naso') ? .75 : 0;
+  const skin = Math.min(1, (on('pico') ? .6 : 0) + (on('skintox') ? .55 : 0) + (on('rejuran') ? .38 : 0) + (on('juvelook') ? .26 : 0) + (on('potenza') ? .3 : 0));
+  const lift = on('ulthera') ? 1 : on('thread') ? .92 : on('shurink') ? .8 : on('inmode') ? .68 : 0;
+  const eye = on('eye_fat') ? 1 : on('eye_filler') ? .85 : on('eye_rejuran') ? .6 : 0;
+  const volume = on('juvelook') ? .85 : on('filler_naso') ? .9 : 0;
   return {
     skin, lift, eye, volume,
     wrinkle: on('botox3') ? 1 : 0,
-    red: on('pico') ? 1 : on('skintox') ? .5 : 0,
-    tex: on('potenza') ? 1 : on('skintox') ? .8 : on('rejuran') ? .5 : 0,
+    red: on('pico') ? 1 : on('skintox') ? .5 : on('rejuran') ? .25 : 0,
+    tex: on('potenza') ? 1 : on('skintox') ? .85 : on('rejuran') ? .55 : 0,
     bag: on('eye_fat') ? 1 : 0,
+    /* v29 추가 채널 — 시술마다 '어디가 달라졌는지'가 화면에 남게 */
+    pore: on('potenza') ? 1 : on('skintox') ? .9 : on('rejuran') ? .5 : on('juvelook') ? .3 : 0,
+    tone: on('pico') ? 1 : on('juvelook') ? .55 : on('rejuran') ? .3 : 0,
+    fold: on('filler_naso') ? 1 : on('juvelook') ? .75 : on('inmode') ? .4 : 0,
     any: Object.values(T).some(Boolean)
   };
 }
@@ -1408,6 +1412,65 @@ function buildUnderMask(W, H, face, rois) {
   return m;
 }
 
+/* 하관 워프 (v29) — 리프팅 시술을 고르면 턱선이 실제로 좁아지고 올라간 것처럼 보이게 한다.
+   - 세로: 얼굴 아래쪽을 위로 당겨 올린다(이중턱·처짐이 줄어 보임)
+   - 가로: 가장자리로 갈수록 안쪽으로 당겨 브이라인을 만든다(입술·코는 거의 안 움직임)
+   - 얼굴 마스크 밖(배경·목·옷)은 건드리지 않고, 경계는 마스크 페더로 섞는다.
+   얼굴 정체성(눈·코·입 위치)은 유지되고 윤곽만 바뀐다. */
+function warpLowerFace(srcCanvas, face, k, maskArr) {
+  const W = srcCanvas.width, H = srcCanvas.height;
+  const out = mkCanvas(W, H, true);
+  const ctx = out.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(srcCanvas, 0, 0);
+  const img = ctx.getImageData(0, 0, W, H);
+  const d = img.data;
+  const s = new Uint8ClampedArray(d);          /* 원본 픽셀 사본 */
+  const fw = face.w, fh = face.h, cx = face.cx;
+
+  const yTop = face.cy + fh * 0.06;            /* 코 아래부터 */
+  const yBot = Math.min(H - 1, face.cy + fh * 0.60); /* 턱 아래까지 */
+  const liftPx = fh * 0.045 * k;               /* 최대 4.5% 얼굴 높이만큼 당김 */
+  const pinch = 0.34 * k;                      /* 가장자리 최대 17%(u²) 압축 */
+  const halfW = fw * 0.5;
+  const x0 = Math.max(0, Math.floor(cx - halfW * 1.15));
+  const x1 = Math.min(W, Math.ceil(cx + halfW * 1.15));
+
+  for (let y = Math.max(0, Math.floor(yTop - fh * 0.04)); y < Math.min(H, Math.ceil(yBot + fh * 0.05)); y++) {
+    const vp = smooth(yTop - fh * 0.04, yTop + fh * 0.20, y) *
+      (1 - smooth(yBot - fh * 0.05, yBot + fh * 0.04, y));
+    if (vp <= 0.004) continue;
+    const row = y * W;
+    const syF = y + liftPx * vp;
+    const y0i = Math.min(H - 1, Math.floor(syF));
+    const y1i = Math.min(H - 1, y0i + 1);
+    const fy = syF - y0i;
+    for (let xx = x0; xx < x1; xx++) {
+      const i = row + xx;
+      const m = maskArr ? maskArr[i] / 255 : 1;
+      if (m < 0.02) continue;
+      const dx = xx - cx;
+      const u = Math.min(1, Math.abs(dx) / halfW);
+      const sxF = cx + dx * (1 + pinch * vp * u * u);
+      const x0i = Math.max(0, Math.min(W - 1, Math.floor(sxF)));
+      const x1i = Math.min(W - 1, x0i + 1);
+      const fx = sxF - x0i;
+
+      const p00 = (y0i * W + x0i) * 4, p01 = (y0i * W + x1i) * 4;
+      const p10 = (y1i * W + x0i) * 4, p11 = (y1i * W + x1i) * 4;
+      const w = vp * m;
+      const p = i * 4;
+      for (let c = 0; c < 3; c++) {
+        const top = s[p00 + c] + (s[p01 + c] - s[p00 + c]) * fx;
+        const bot = s[p10 + c] + (s[p11 + c] - s[p10 + c]) * fx;
+        const v = top + (bot - top) * fy;
+        d[p + c] += (v - d[p + c]) * w;
+      }
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  return out;
+}
+
 function buildAfterCanvas() {
   const t0 = performance.now();
   const src = S.src, lm = S.lm;
@@ -1434,10 +1497,13 @@ function buildAfterCanvas() {
     Y[i] = y; CR[i] = d[p] - y; CB[i] = d[p + 2] - y;
   }
 
-  /* ── 시술 조합 → 작업 강도 (v25: 눈에 확 보이는 세기) ── */
+  /* ── 시술 조합 → 작업 강도 (v29: 한 개만 골라도 1초에 구분되는 세기) ── */
   const sSkin = clamp(A.skin + 0.55 * A.tex + 0.40 * A.red + 0.25 * A.volume, 0, 1);
   const sEye  = clamp(A.eye + 0.55 * A.lift + 0.35 * A.volume, 0, 1);
   const sLift = clamp(A.lift + 0.50 * A.volume + 0.25 * A.skin, 0, 1);
+  const sTone = clamp(A.tone + 0.35 * A.skin, 0, 1);
+  const sPore = clamp(A.pore + 0.30 * A.tex, 0, 1);
+  const sFold = clamp(A.fold + 0.25 * A.volume, 0, 1);
 
   /* 다중 스케일 — 결 / 잡티 / 그늘 */
   const rs = (k) => Math.max(2, Math.round(fw * k));
@@ -1490,11 +1556,11 @@ function buildAfterCanvas() {
   const GAMMA = 1 / 1.11;
   const GLUT = new Float32Array(256);
   for (let v = 0; v < 256; v++) GLUT[v] = 255 * Math.pow(Math.max(4, v) / 255, GAMMA);
-  const kBright = 0.40 + 0.54 * sSkin;                      /* 밝기 */
-  const kTex  = 0.28 + 0.46 * Math.max(sSkin, A.tex);        /* 결·모공 */
-  const kSpot = 0.55 + 0.28 * sSkin;                         /* 잡티 */
-  const kRedB = 0.58 + 0.32 * A.red;                         /* 국소 붉은 얼룩 */
-  const kRedT = 0.24 + 0.44 * sSkin;                         /* 전체 붉은기 */
+  const kBright = clamp((0.42 + 0.56 * Math.max(sSkin, sTone * 0.85)) * 1.12, 0, 0.98); /* 밝기 */
+  const kTex  = clamp((0.32 + 0.52 * Math.max(sSkin, A.tex, sPore)) * 1.22, 0, 0.99);     /* 결·모공 */
+  const kSpot = clamp(0.58 + 0.30 * Math.max(sSkin, sTone), 0, 0.95);                     /* 잡티 */
+  const kRedB = clamp((0.60 + 0.32 * A.red) * 1.12, 0, 1);                                 /* 국소 붉은 얼룩 */
+  const kRedT = clamp((0.26 + 0.46 * Math.max(sSkin, sTone)) * 1.12, 0, 1);                /* 전체 붉은기 */
 
   /* (1) 피부 본처리 — 밝기·결·색 */
   if (!EXP.includes('nostep1')) for (let i = 0, p = 0; i < N; i++, p += 4) {
@@ -1519,14 +1585,14 @@ function buildAfterCanvas() {
     let ny = y;
     /* (a) 밝기 — 감마로 들고, 밝은 하이라이트는 건드리지 않는다 */
     const br = GLUT[y < 4 ? 4 : (y > 255 ? 255 : y | 0)];
-    if (br > y) ny += Math.min(br - y, 22) * kBright * (1 - smooth(160, 215, y));
+    if (br > y) ny += Math.min(br - y, 30) * kBright * (1 - smooth(160, 215, y));
     /* (b) 결 — 모공·잔주름만 눌러 고르게. 수염·모공 덩어리·진한 점은 그대로 둔다 */
     const dev = y - Ym[i];
     const dev2 = y - Y2[i];
-    const edgeK = smooth(7, 22, Math.max(Math.abs(dev), Math.abs(dev2) * 0.8));
+    const edgeK = smooth(9, 26, Math.max(Math.abs(dev), Math.abs(dev2) * 0.8));
     const dotK = dev < -7 ? clamp(1 - (-dev - 7) / 13, 0, 1) : 1;   /* 수염·진한 잡티는 올리지 않는다 */
     ny -= dev * kTex * hw2 * (1 - edgeK) * dotK;
-    ny -= dev2 * 0.30 * hw2 * (1 - edgeK) * sSkin * dotK;
+    ny -= dev2 * 0.34 * hw2 * (1 - edgeK) * Math.max(sSkin, sPore) * dotK;
     /* (c) 작은 그늘은 살짝만 채워 얼굴이 평평해지지 않게 */
     const dip = Yn[i] - y;
     if (dip > 1.5 && dip < 12 && y < 204) ny += (dip - 1.5) * 0.34 * hw2 * (1 - smooth(186, 204, y));
@@ -1547,20 +1613,33 @@ function buildAfterCanvas() {
     const cw = w * (0.50 + 0.50 * hw) * dotK;
     CR[i] += (ncr - CR[i]) * cw;
     CB[i] += (ncb - CB[i]) * cw;
+
+    /* (e) 잡티·톤 — 색 얼룩의 편차를 줄인다(톤·결 시술의 핵심 변화). 경계는 dotK·keepOut이 지킨다 */
+    if (sTone > 0.04) {
+      const dcr = CR[i] - CRn[i], dcb = CB[i] - CBn[i];
+      const kk = w * (0.30 + 0.55 * sTone) * dotK;
+      CR[i] -= dcr * kk * 0.85;
+      CB[i] -= dcb * kk * 0.7;
+    }
   }
 
   /* (2) 주름·미간·눈가·팔자 — 어두운 선만 올려 펴기 (간이 모드도 동일) */
-  const kL = clamp(0.78 + 0.22 * Math.max(A.wrinkle, A.lift, A.volume, A.skin), 0, 1);
+  const kL = clamp(0.92 + 0.32 * Math.max(A.wrinkle, A.lift, A.volume, A.skin, A.fold), 0, 1.3);
   const lineItems = [];
   if (A.wrinkle > 0 || sSkin > 0.25) {
-    lineItems.push({ r: rois.forehead, axis: 'v', kx: 1.25, ky: 1.35, k: 1.0 * kL });
-    lineItems.push({ r: rois.glabella, axis: 'h', kx: 1.50, ky: 1.45, k: 1.0 * kL });
+    lineItems.push({ r: rois.forehead, axis: 'v', kx: 1.30, ky: 1.42, k: 1.18 * kL });
+    lineItems.push({ r: rois.glabella, axis: 'h', kx: 1.60, ky: 1.55, k: 1.20 * kL });
   }
   if (A.wrinkle > 0 || A.volume > 0.1 || A.lift > 0.2 || sSkin > 0.3) {
-    lineItems.push({ r: rois.crowL, axis: 'b', kx: 1.55, ky: 1.55, k: 0.85 * kL });
-    lineItems.push({ r: rois.crowR, axis: 'b', kx: 1.55, ky: 1.55, k: 0.85 * kL });
-    lineItems.push({ r: rois.nasoL, axis: 'b', kx: 1.10, ky: 1.20, k: 0.92 * kL });
-    lineItems.push({ r: rois.nasoR, axis: 'b', kx: 1.10, ky: 1.20, k: 0.92 * kL });
+    lineItems.push({ r: rois.crowL, axis: 'b', kx: 1.60, ky: 1.60, k: 1.0 * kL });
+    lineItems.push({ r: rois.crowR, axis: 'b', kx: 1.60, ky: 1.60, k: 1.0 * kL });
+    lineItems.push({ r: rois.nasoL, axis: 'b', kx: 1.16, ky: 1.28, k: 1.0 * kL });
+    lineItems.push({ r: rois.nasoR, axis: 'b', kx: 1.16, ky: 1.28, k: 1.0 * kL });
+  }
+  /* 팔자 깊은 골 — 필러·쥬베룩·인모드가 고르면 한 번 더 강하게 편다 */
+  if (sFold > 0.05) {
+    lineItems.push({ r: rois.nasoL, axis: 'b', kx: 1.30, ky: 1.38, k: 1.05 * sFold });
+    lineItems.push({ r: rois.nasoR, axis: 'b', kx: 1.30, ky: 1.38, k: 1.05 * sFold });
   }
   if (!EXP.includes('nostep2')) softenLines(Y, W, H, lineItems, maskA, protect, fw, Yg);
 
@@ -1577,7 +1656,7 @@ function buildAfterCanvas() {
       /* 눈 아래 광대(가장 맑은 볼)의 밝기 — 랜드마크가 없으면 같은 쪽 볼 */
       const px = Math.max(0, Math.min(W - 1, p.x)), py = Math.max(0, Math.min(H - 1, p.y + fh * 0.22));
       const v = boxMean(Yn, px, py, fw * 0.22, fh * 0.06);
-      return clamp((v || fbTone) * 1.09 + 4, 50, 236);
+      return clamp((v || fbTone) * 1.14 + 8, 50, 240);
     });
     for (let i = 0; i < N; i++) {
       const w0 = under[i];
@@ -1594,10 +1673,10 @@ function buildAfterCanvas() {
       const w = w0 * m0 * (1 - protect[i] * 0.86) * (0.45 + 0.55 * guards[i]) *
         smooth(1.0, 12, dark) * sEye * skinOk * featOk;
       if (w < 0.02) continue;
-      const k = Math.min(0.95, w * 1.45);
+      const k = Math.min(1, w * 1.85);
       if (Y[i] < eyeTgt) Y[i] += (eyeTgt - Y[i]) * k;
-      Y[i] += (Ym[i] - Y[i]) * 0.55 * Math.min(1, w * 1.8);
-      Y[i] += (Y2[i] - Y[i]) * 0.30 * Math.min(1, w * 1.8);
+      Y[i] += (Ym[i] - Y[i]) * 0.60 * Math.min(1, w * 2.0);
+      Y[i] += (Y2[i] - Y[i]) * 0.36 * Math.min(1, w * 2.0);
       const refCr2 = cL.cr + (cR.cr - cL.cr) * clamp((x0 - (face.cx - fw * 0.30)) / (fw * 0.60), 0, 1);
       CR[i] += (Math.min(refCr2, crClean + 4) - CR[i]) * 0.65 * k;
       CB[i] *= 1 - 0.05 * sEye * Math.min(1, w * 1.4);
@@ -1630,7 +1709,7 @@ function buildAfterCanvas() {
       ctx.drawImage(layer, 0, 0);
       ctx.restore();
     };
-    const lightAmt = 0.15 + 0.14 * sLift;
+    const lightAmt = 0.18 + 0.22 * sLift;
     [rois.cheekL, rois.cheekR].forEach(r => {
       if (!r) return;
       const cx = (r.x0 + r.x1) / 2, cy = (r.y0 + r.y1) / 2 - fh * 0.030;
@@ -1678,7 +1757,7 @@ function buildAfterCanvas() {
     const shSoft = maskCompose(shadow, maskSoftC);
     ctx.save();
     ctx.globalCompositeOperation = 'multiply';
-    ctx.globalAlpha = 0.30 + 0.14 * sLift;
+    ctx.globalAlpha = 0.34 + 0.22 * sLift;
     ctx.drawImage(shSoft, 0, 0);
     ctx.restore();
   }
@@ -1711,11 +1790,17 @@ function buildAfterCanvas() {
   sctx.drawImage(out, 0, 0);
   sctx.filter = 'none';
   const satMasked = maskCompose(satC, blurCopy(mk.canvas, Math.max(2, fw * 0.012)));
-  const fin = mkCanvas(W, H, true);
-  const fctx = fin.getContext('2d');
+  const fid = mkCanvas(W, H, true);
+  const fctx = fid.getContext('2d');
   fctx.drawImage(src, 0, 0);
   fctx.drawImage(satMasked, 0, 0);
   if (mk.feat && !EXP.includes('nostep6')) fctx.drawImage(maskCompose(src, mk.feat), 0, 0);
+
+  /* (7) 하관 워프 — 리프팅·볼륨 시술이면 턱선이 실제로 좁아지고 올라간다 */
+  let fin = fid;
+  if (sLift > 0.02 && !EXP.includes('nostep7')) {
+    fin = warpLowerFace(fid, face, clamp(sLift * 1.1, 0, 1), maskA);
+  }
 
   if (DEBUG) {
     window.__faDebug = window.__faDebug || {};
@@ -2339,17 +2424,12 @@ function renderRoutine() {
     </article>`).join('');
 }
 
-/* 구매 링크 — 2026-12-10 실측: 네이버 쇼핑 딥링크는 로그인으로 튕겨 통합검색으로 바꿨고, 쿠팡은 로그인 전·해외 IP에서 '사용권한 없음'이라 '한국' 표시를 달았다 */
-function shopLinks(nameKo, nameEn) {
-  const q = encodeURIComponent(nameKo), qe = encodeURIComponent(nameEn || nameKo);
-  const rows = [
-    ['올리브영', 'https://www.oliveyoung.co.kr/store/search/getSearchMain.do?query=' + q, ''],
-    ['네이버', 'https://search.naver.com/search.naver?query=' + q, ''],
-    ['쿠팡', 'https://www.coupang.com/np/search?q=' + q, '<sup>한국</sup>'],
-    ['해외배송', 'https://global.oliveyoung.com/kr/search/results?query=' + qe, '']
-  ];
-  return `<div class="cmp-links">${rows.map(([t, u, sup]) =>
-    `<a href="${u}" target="_blank" rel="noopener nofollow"${sup ? ' title="한국에서 로그인한 상태에서만 열립니다"' : ''}>${t}${sup}</a>`).join('')}</div>`;
+/* 구매 링크 — 2026-12-10 정현님 지시: 제휴 수익이 붙지 않는 판매처 버튼(올리브영·네이버·해외배송)은
+   의미가 없어 전부 지우고 쿠팡 1개만 남긴다. 쿠팡 파트너스 승인 뒤에는 아래 URL만 제휴 링크로 바꾸면 된다.
+   (지금은 제휴 링크가 아닌 일반 정보 링크 — 문구도 그대로 유지) */
+function shopLinks(nameKo) {
+  const q = encodeURIComponent(nameKo);
+  return `<div class="cmp-links"><a href="https://www.coupang.com/np/search?q=${q}" target="_blank" rel="noopener nofollow" title="한국에서 로그인한 상태에서만 열립니다">쿠팡<sup>한국</sup></a></div>`;
 }
 
 function renderGroupTabs() {
@@ -2377,7 +2457,7 @@ function renderProducts() {
       ${row('r-key', c => `<span class="cmp-lb">핵심</span>${c.p.key}`)}
       ${row('r-diff', c => `<span class="cmp-lb">차이</span>${c.p.diff}`)}
       ${row('r-more', c => `<button type="button" data-more="${c.p.id}" aria-expanded="${S.more === c.p.id}">자세히 ${S.more === c.p.id ? '−' : '+'}</button>`)}
-      ${row('r-link', c => shopLinks(c.p.brand + ' ' + c.p.name, c.p.en))}
+      ${row('r-link', c => shopLinks(c.p.brand + ' ' + c.p.name))}
       ${row('r-pick', c => `<button type="button" class="cmp-pick" data-pick="${c.p.id}" aria-pressed="${c.on}">${c.on ? '선택됨 ✓' : '이걸로 선택'}</button>`)}
     </div>
     ${detailOf(cols)}`;

@@ -28,6 +28,18 @@ MAX_INPUT_BYTES = "2500000"                # 입력 사진 2.5MB
 MAX_BODY_BYTES = "8000000"
 MAX_TREATMENTS = "5"
 
+# ── v29 비전 AI '관찰' 분석 (이미지 생성과 별도 단가·한도) ──────
+# 2026-12-10 실제 호출 확인: gemini-2.5-flash / 2.5-flash-lite 는 신규 계정 404,
+# 3.1-flash-lite 가 동작하는 모델 중 가장 쌀다($0.25/$1.50 per 1M, 약 5초).
+# 3.5-flash-lite($0.30/$2.50)는 더 최신·더 신중한 편이나 1회 단가가 1.3배다.
+ANALYZE_MODEL = "gemini-3.1-flash-lite"
+ANALYZE_FREE_PER_DAY = "3"                # 방문자 1명(IP)당 하루 분석 횟수
+ANALYZE_GLOBAL_DAILY = "50"                # 하루 전체 분석 횟수 상한
+DAILY_ANALYZE_CAP_USD = "0.20"             # 하루 분석 지출 상한(약 260원)
+PRICE_PER_ANALYZE_USD = "0.0031"           # 1회 ≈ 4원(입력 2,500 + 출력 1,600토큰, 유료 등급 기준). 현재 무료 등급이라 실지출 0원
+MAX_ANALYZE_BYTES = "600000"               # 분석용 사진 600KB
+MAX_ANALYZE_BODY_BYTES = "1200000"
+
 # ── 접근 제어 ─────────────────────────────────────────────────
 ALLOWED_ORIGINS = "https://uae-desk.github.io,http://localhost:8000,http://127.0.0.1:8000"
 IP_SALT = "fq-d32ec5eda305292b2bf61cea"     # IP 해시용 솔트 — 배포 전에 바꾸세요
