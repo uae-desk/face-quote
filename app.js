@@ -1,9 +1,9 @@
 /* ─────────────────────────────────────────────────────────────
-   얼굴나이 랩 · 한국 시술 견적 대시보드 · app.js
+   얼굴나이 랩 · 피부과 전문의 1:1 얼굴 차트 · app.js
    사진은 이 파일 안에서만 처리됩니다 (서버 전송 없음).
    - 얼굴 인식: MediaPipe Face Landmarker (공개 CDN, 사진 데이터는 전송하지 않음)
    - 실패 시: 피부색 영역 기반 간이 측정으로 자동 대체
-   - 보정: 얼굴 타원 안쪽 피부에만 적용. 눈·눈썹·입술·콧구멍은 마스크로 제외.
+   - 보정: 얼굴 타원 안쪽 피부에만. 눈·눈썹·입술·콧구멍·목·옷·배경은 건드리지 않음.
    ───────────────────────────────────────────────────────────── */
 (() => {
 'use strict';
@@ -12,52 +12,390 @@ const CDN_VISION = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14
 const CDN_WASM   = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm';
 const MODEL_URL  = 'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task';
 
-/* 분석(측정)은 얼굴 폭 300px 기준으로 고정 — 캘리브레이션 유지 */
 const ANALYSIS_FACE_W = 300;
 const ANALYSIS_MAX    = 900;
-/* 렌더(보정·미리보기)는 훨씬 높은 해상도로 — 확대해도 뭉개지지 않게 */
-const RENDER_FACE_W   = 640;
-const RENDER_MAX      = 1400;
+const RENDER_FACE_W   = 620;
+const RENDER_MAX      = 1350;
 const RENDER_MAX_UP   = 1.7;
 
+/* ── 0. 차트 데이터 ─────────────────────────────────────────── */
+
+/* 측정 캘리브레이션 — 사진 신호 → 0~1 정규화 구간 */
 const CAL = {
-  wrForehead: [3.2, 22],
-  wrGlabella: [4.0, 20],
-  dark:       [0.95, 0.72],
-  crow:       [6.0, 24],
-  fold:       [5.2, 20],
-  tex:        [6.8, 18.5],
-  jawSharp:   [3.0, 14],
-  jowl:       [0.90, 1.05]
+  darkDepth: [0.05, 0.18],   // 눈밑 가장 어두운 띠 깊이
+  bag:       [4, 18],        // 눈밑 경계 대비(불룩)
+  trough:    [0.02, 0.18],   // 눈물고랑 깊이
+  wrinkle:   [2.4, 13.5],    // 이마·미간 주름 대비
+  crow:      [5.0, 22],
+  fold:      [3.0, 15.0],    // 팔자 그늘
+  hollow:    [0.03, 0.13],    // 볼 꺼짐(같은 쪽 볼 대비)
+  tex:       [6.0, 19.0],
+  pore:      [7.0, 21.0],
+  jawSharp:  [2.0, 13.0],
+  jowl:      [0.80, 0.95],
+  submental: [0.34, 0.56],   // 턱밑 그늘
+  mottle:    [0.030, 0.110], // 색 불균일 폭
+  dull:      [0.16, 0.42],   // 칙칙함(밝기 부족)
+  red:       [0.24, 0.38],   // (R-G)/L
+  redVar:    [0.020, 0.075],
+  yellow:    [0.25, 0.40]
 };
 
-const WEIGHT = { forehead: .26, eye: .30, cheek: .24, jaw: .20 };
+const AREA_WEIGHT = { eye: .24, wrinkle: .18, cheek: .16, jaw: .16, pore: .10, tone: .10, redness: .06 };
 
-const REGION_INFO = {
-  forehead: { name: '이마·미간', sub: '표정 주름' },
-  eye:      { name: '눈가',      sub: '그늘·잔주름' },
-  cheek:    { name: '팔자·볼',   sub: '그늘·탄력' },
-  jaw:      { name: '턱선',      sub: '윤곽·처짐' }
-};
+const AREAS = [
+  { key: 'eye',     name: '눈밑',            sub: '지방·다크·꺼짐' },
+  { key: 'wrinkle', name: '이마·미간·눈가',  sub: '표정 주름' },
+  { key: 'cheek',   name: '팔자·중안부',     sub: '볼륨·그늘' },
+  { key: 'jaw',     name: '턱선·이중턱',     sub: '하관 윤곽·처짐' },
+  { key: 'pore',    name: '모공·피부결',      sub: '결·흉터' },
+  { key: 'tone',    name: '색소·톤',         sub: '기미·잡티·칙칙함' },
+  { key: 'redness', name: '홍조·장벽',       sub: '붉은기·민감' }
+];
 
-/* 대시보드 시술 목록 — 한국 평균 시장가(만 원) 기준 참고용 */
+const CATS = [
+  { id: 'all',    name: '전체' },
+  { id: 'eye',    name: '눈밑' },
+  { id: 'wrinkle',name: '주름·보톡스' },
+  { id: 'lift',   name: '리프팅' },
+  { id: 'volume', name: '윤곽·볼륨' },
+  { id: 'skin',   name: '피부결·색소' }
+];
+
+/* 시술 14종 — 가격 단위: 만 원. p1=1회, ps=권장 횟수, pk=권장 코스 총액 */
 const TREATMENTS = [
-  { key: 'eye',     icon: '👁️', name: '눈밑 지방재배치·개선',       price: 50, delta: 2 },
-  { key: 'botox',   icon: '💉', name: '이마·미간 주름 보톡스',      price: 8,  delta: 2 },
-  { key: 'lifting', icon: '✨', name: '턱선·팔자 슈링크 리프팅',    price: 15, delta: 2 },
-  { key: 'tone',    icon: '🌟', name: '기미·잡티 피코토닝(3회)',    price: 30, delta: 1 }
+  {
+    key: 'eye_fat', cat: 'eye', icon: '👁️', name: '눈밑지방재배치', short: '눈밑 재배치',
+    tag: '구조 교정 · 수술', area: ['eye'],
+    eff: { eye: 30 },
+    pain: 2, time: '1시간 (수면마취)', down: '붓기 1~2주 · 멍 2주 (최종 안정 3개월)', downDays: 14,
+    keep: '반영구(지방 이동)', keepM: 60, cycle: '재수술 시 300만 원 이상',
+    range: '100만~250만 (결막 100~160 · 피부절개 150~250)',
+    opts: [
+      { id: 'conj', label: '결막 접근', note: '피부 절개 없음 · 흉터 없음', p1: 130, ps: 1, pk: 130 },
+      { id: 'skin', label: '피부 절개(하안검 병행)', note: '피부 처짐까지 정리', p1: 200, ps: 1, pk: 200 }
+    ],
+    why: '눈밑이 불룩하고 그 아래가 꺼져 그늘이 길게 질 때',
+    fact: '지방을 없애는 수술이 아니라 옮기는 구조 교정입니다. 지방 돌출과 눈물고랑 꺼짐이 같이 있어야 효과가 크고, 색소형·혈관형 다크서클이면 수술로 달라지지 않습니다. 40~50대는 피부 처짐이 겹치면 하안검을 함께 봐야 하고, 안검외반·복시는 드물지만 생길 수 있습니다.'
+  },
+  {
+    key: 'eye_filler', cat: 'eye', icon: '💧', name: '눈밑 필러 (1cc)', short: '눈밑 필러',
+    tag: '꺼짐 보충', area: ['eye'],
+    eff: { eye: 16 },
+    pain: 2, time: '20분 (마취 20분)', down: '멍·붓기 2~5일', downDays: 5,
+    keep: '6~12개월', keepM: 9, cycle: '6~12개월마다 리터치',
+    range: '20만~40만 (1cc)',
+    opts: [
+      { id: 'dom', label: '국산 1cc', note: '아띠에르·리쥬비엘급', p1: 25, ps: 1, pk: 25 },
+      { id: 'imp', label: '수입 1cc', note: '레스틸렌·벨로테로급', p1: 38, ps: 1, pk: 38 }
+    ],
+    why: '꺼진 눈물고랑을 받쳐 그늘을 없앨 때',
+    fact: '꺼짐 없이 색소만 있는 눈밑에는 채울 골이 없어 과하게 채워지고 비쳐 보입니다. 아침마다 눈밑이 잘 붓는 편이면 붓기가 오래갑니다. 지방이 크게 튀어나온 지방형은 필러가 아니라 재배치 영역입니다.'
+  },
+  {
+    key: 'eye_rejuran', cat: 'eye', icon: '🌿', name: '리쥬란 아이 (1cc)', short: '리쥬란 아이',
+    tag: '눈가 결·탄력', area: ['eye', 'pore'],
+    eff: { eye: 11, pore: 5 },
+    pain: 2, time: '10분 (마취 30분)', down: '엠보싱 1~3일 · 바늘자국 2~3일', downDays: 3,
+    keep: '3~6개월', keepM: 4, cycle: '4주 간격 3회 → 3~6개월 유지',
+    range: '18만~30만 (1cc) · 3회 50만~70만',
+    opts: [
+      { id: 'p1', label: '1회', note: '체험', p1: 22, ps: 3, pk: 60 },
+      { id: 'p3', label: '3회 코스', note: '4주 간격', p1: 22, ps: 3, pk: 58 }
+    ],
+    why: '눈가 피부가 얇고 잔주름·건조가 같이 보일 때',
+    fact: '리쥬란은 볼륨을 채우는 제품이 아닙니다. 꺼짐이 뚜렷하면 효과가 제한적이고 색소형 다크서클에도 큰 변화를 기대하기 어렵습니다. 눈가 진피는 0.5mm 안팎이라 깊이를 잘못 잡으면 엠보가 오래 갑니다.'
+  },
+  {
+    key: 'botox3', cat: 'wrinkle', icon: '💉', name: '주름 보톡스 (이마·미간·눈가 3부위)', short: '주름 보톡스',
+    tag: '표정 주름 · 가장 가성비', area: ['wrinkle', 'eye'],
+    eff: { wrinkle: 34, eye: 5 },
+    pain: 1, time: '10분', down: '거의 없음 (주사 자국 1~2시간)', downDays: 0,
+    keep: '3~6개월', keepM: 4, cycle: '3~6개월 (3개월 이내 반복은 내성 위험)',
+    range: '1부위 3만~8만 · 3부위 9만~20만',
+    opts: [
+      { id: 'core',  label: '코어톡스 (국산)', note: '복합단백질 제거 · 3부위 9.7만', p1: 9.7, ps: 1, pk: 9.7 },
+      { id: 'xeomin',label: '제오민 (수입)', note: '순수톡신 · 3부위 15만', p1: 15, ps: 1, pk: 15 },
+      { id: 'allergan', label: '엘러간 (오리지널)', note: '임상 데이터 최다 · 3부위 20만', p1: 20, ps: 1, pk: 20 }
+    ],
+    why: '표정 지을 때만 이마·미간에 주름이 서고, 무표정에서는 옅어질 때',
+    fact: '내성은 국산·수입 차이보다 “3개월보다 짧은 간격, 3주 안 덧맞기, 많은 누적 용량”에서 갈립니다. 눈가 3부위를 한 번에 세게 넣으면 표정이 굳고 눈썹이 처져 보일 수 있어, 상담에서 눈썹 라인을 확인해야 합니다.'
+  },
+  {
+    key: 'shurink', cat: 'lift', icon: '✨', name: '슈링크 유니버스 300샷', short: '슈링크',
+    tag: '유지관리형 리프팅', area: ['jaw', 'cheek'],
+    eff: { jaw: 15, cheek: 9 },
+    pain: 2, time: '15~20분', down: '거의 없음 (붉은기 수시간)', downDays: 0,
+    keep: '3~6개월', keepM: 4, cycle: '3~6개월마다',
+    range: '10만~29만 (300샷) · 3회 45만~60만',
+    opts: [
+      { id: 'p1', label: '1회', note: '체험', p1: 18, ps: 3, pk: 45 },
+      { id: 'p3', label: '3회 코스', note: '3~6개월 간격', p1: 18, ps: 3, pk: 45 }
+    ],
+    why: '처짐이 이제 시작됐고 3~6개월마다 관리할 수 있을 때',
+    fact: '같은 300샷이라도 4.5mm(근막)에 몇 샷, 3.0mm(진피)에 몇 샷을 나눴는지가 결과를 가릅니다. 얕은 층에만 쓰면 윤곽은 거의 안 바뀝니다. 볼살이 적은 얼굴은 깊은 열이 몰리면 볼패임이 생겨 샷을 줄여야 합니다.'
+  },
+  {
+    key: 'ulthera', cat: 'lift', icon: '🔦', name: '울쎄라피 프라임 300샷', short: '울쎄라',
+    tag: '한 번에 정리', area: ['jaw', 'cheek'],
+    eff: { jaw: 24, cheek: 13 },
+    pain: 4, time: '40~60분 (마취 30분)', down: '붓기·뻐근함 3~7일', downDays: 7,
+    keep: '6~12개월', keepM: 9, cycle: '1년 1회',
+    range: '59만~130만 (300샷) · 일반가 90만~200만',
+    opts: [
+      { id: 'p1', label: '300샷 1회', note: '하관 위주', p1: 110, ps: 1, pk: 110 },
+      { id: 'p600', label: '600샷 1회', note: '얼굴 전체+목', p1: 200, ps: 1, pk: 200 }
+    ],
+    why: '턱선이 이미 내려앉아 한 번에 정리하고 싶을 때',
+    fact: '초음파 영상으로 층을 보며 쏘는 장비라 처짐이 뚜렷할 때 값어치가 있습니다. 300샷은 하관 위주라 얼굴 전체·목까지는 400~600샷이 필요합니다. 효과는 1~3개월에 걸쳐 서서히 나오므로 2주 뒤 사진에서는 차이가 작습니다.'
+  },
+  {
+    key: 'inmode', cat: 'lift', icon: '🔥', name: '인모드 FX+FORMA (듀얼)', short: '인모드',
+    tag: '지방+탄력', area: ['jaw', 'cheek', 'pore'],
+    eff: { jaw: 14, cheek: 8, pore: 5 },
+    pain: 2, time: '20분', down: '붉은 자국 1~3일 · 흡입 자국 3~7일', downDays: 7,
+    keep: '3~6개월 (FX 지방 감소는 오래)', keepM: 4, cycle: '4주 간격 3회 → 3~6개월 유지',
+    range: '26만~35만 (듀얼 1회) · 3회 89만~100만',
+    opts: [
+      { id: 'p1', label: '1회', note: '듀얼모드', p1: 30, ps: 3, pk: 89 },
+      { id: 'p3', label: '3회 코스', note: '4주 간격', p1: 30, ps: 3, pk: 89 }
+    ],
+    why: '턱밑에 잡히는 지방과 피부 처짐이 같이 있을 때',
+    fact: 'FORMA는 진피 탄력, FX는 지방세포 감소로 작용층이 다릅니다. 턱밑에 잡히는 게 지방이면 FX, 피부가 늘어진 게 원인이면 FORMA입니다. 볼 지방이 원래 얇으면 FX 뒤 볼패임이 생길 수 있습니다.'
+  },
+  {
+    key: 'thread', cat: 'lift', icon: '🧵', name: '실리프팅 (민트실 8줄)', short: '실리프팅',
+    tag: '즉시 당김', area: ['jaw', 'cheek'],
+    eff: { jaw: 17, cheek: 11 },
+    pain: 3, time: '30분', down: '붓기·멍 3~7일 · 당김 1~2주', downDays: 7,
+    keep: '6~12개월', keepM: 8, cycle: '6개월 이후',
+    range: '4줄 40만~49만 · 8줄 60만~74만',
+    opts: [
+      { id: 'n4', label: '4줄', note: '팔자·턱라인', p1: 42, ps: 1, pk: 42 },
+      { id: 'n8', label: '8줄', note: '옆볼까지', p1: 60, ps: 1, pk: 60 }
+    ],
+    why: '즉시 당김이 필요하지만 수술은 피하고 싶을 때',
+    fact: '후기 1,749건 정리에서 13줄 이상은 후회 비율이 2배 이상, 붓기 평균도 10일로 늘었습니다. 실 개수를 2배로 늘려도 개선 차이가 없었다는 비교 연구도 있습니다. 표정이 많은 팔자·입가에 단단한 실을 쓰면 돌출될 수 있습니다.'
+  },
+  {
+    key: 'filler_naso', cat: 'volume', icon: '🫧', name: '팔자 필러 (1cc)', short: '팔자 필러',
+    tag: '골 보충', area: ['cheek'],
+    eff: { cheek: 13 },
+    pain: 2, time: '15분', down: '멍·붓기 1~2주', downDays: 10,
+    keep: '4~12개월 (국산 4~8 · 수입 6~12)', keepM: 6, cycle: '6~12개월마다',
+    range: '국산 12만~18만 · 수입 29만~43만',
+    opts: [
+      { id: 'dom', label: '국산 1cc', note: '아띠에르·리쥬비엘', p1: 15, ps: 1, pk: 15 },
+      { id: 'imp', label: '수입 1cc', note: '벨로테로·레스틸렌', p1: 32, ps: 1, pk: 32 }
+    ],
+    why: '볼륨이 빠져 골이 파인 팔자일 때',
+    fact: '팔자만 과하게 채우면 입가가 두툼해 보입니다. 처짐 때문에 접힌 선이면 필러로는 한계고 리프팅이 맞습니다. 항응고제 복용 중이면 멍이 커지고, 같은 자리에 반복하면 뭉칠 수 있습니다.'
+  },
+  {
+    key: 'juvelook', cat: 'volume', icon: '💠', name: '쥬베룩 볼륨 (1바이알)', short: '쥬베룩 볼륨',
+    tag: '콜라겐 볼륨', area: ['cheek', 'pore', 'tone'],
+    eff: { cheek: 15, pore: 6, tone: 4 },
+    pain: 2, time: '20분', down: '붓기 2~5일', downDays: 5,
+    keep: '12~18개월 (3회 시 1.5~2년)', keepM: 12, cycle: '1개월 간격 3회',
+    range: '28만~59만 (1바이알) · 3회 75만~150만',
+    opts: [
+      { id: 'p1', label: '1회', note: '1바이알', p1: 45, ps: 3, pk: 100 },
+      { id: 'p3', label: '3회 코스', note: '1개월 간격', p1: 45, ps: 3, pk: 100 }
+    ],
+    why: '볼·팔자가 꺼져 볼륨을 천천히 채우고 싶을 때',
+    fact: '콜라겐 생성량을 예측하기 어려워 결절이 생길 수 있고, 생기면 녹일 수 없습니다. 한 바이알을 나눠 쓰는 곳은 감염→결절 위험이 커집니다. 코·입술·턱끝처럼 모양을 만드는 부위에는 맞지 않습니다.'
+  },
+  {
+    key: 'pico', cat: 'skin', icon: '🌟', name: '피코토닝', short: '피코토닝',
+    tag: '잡티·톤', area: ['tone', 'pore'],
+    eff: { tone: 20, pore: 4 },
+    pain: 1, time: '10~15분', down: '거의 없음 (붉은기 수시간)', downDays: 0,
+    keep: '누적 (회차)', keepM: 3, cycle: '2~4주 간격 5~10회',
+    range: '1회 6만~20만 · 5회 25만~85만',
+    opts: [
+      { id: 'p1', label: '1회', note: '체험', p1: 12, ps: 5, pk: 45 },
+      { id: 'p5', label: '5회 코스', note: '2~4주 간격', p1: 12, ps: 5, pk: 45 }
+    ],
+    why: '잡티·기미가 넓게 퍼져 톤이 지저분할 때',
+    fact: '1회로 끝나는 시술이 아닙니다. 색소가 단계적으로 부서지고 배출돼야 해서 5회 이상이 기본입니다. 홍조·혈관성 붉은기는 피코토닝이 아니라 혈관 레이저 영역이라, 같이 있으면 따로 설계해야 합니다.'
+  },
+  {
+    key: 'potenza', cat: 'skin', icon: '🔬', name: '포텐자 니들RF', short: '포텐자',
+    tag: '모공·흉터', area: ['pore', 'cheek'],
+    eff: { pore: 17, cheek: 5 },
+    pain: 3, time: '30분 (마취 30분)', down: '붉은기·딱지 2~4일', downDays: 4,
+    keep: '누적', keepM: 3, cycle: '3~4주 간격 3회 이상',
+    range: '1회 19만~25만 (팁값 별도 3만) · 3회 42만~60만',
+    opts: [
+      { id: 'p1', label: '1회', note: '팁값 별도', p1: 23, ps: 3, pk: 60 },
+      { id: 'p3', label: '3회 코스', note: '3~4주 간격', p1: 23, ps: 3, pk: 60 }
+    ],
+    why: '모공·흉터·피부결이 함께 고민일 때',
+    fact: '모공을 “없애는” 시술은 없습니다. 넓어진 모공은 결을 세우는 접근이고 3회 이상 쌓아야 보입니다. 팁값이 별도인 곳이 많아 1회 23만 원이 실제로는 26만 원이 될 수 있습니다.'
+  },
+  {
+    key: 'rejuran', cat: 'skin', icon: '🐟', name: '리쥬란 힐러 2cc', short: '리쥬란 힐러',
+    tag: '재생·장벽', area: ['pore', 'cheek', 'tone'],
+    eff: { pore: 12, cheek: 7, tone: 4 },
+    pain: 2, time: '10분 (마취 30분)', down: '엠보싱 2~3일 · 멍 3~7일', downDays: 3,
+    keep: '3~6개월', keepM: 4, cycle: '2~4주 간격 3~4회',
+    range: '15만~37만 (2cc) · 3회 55만~90만',
+    opts: [
+      { id: 'p1', label: '1회', note: '2cc', p1: 25, ps: 3, pk: 65 },
+      { id: 'p3', label: '3회 코스', note: '2~4주 간격', p1: 25, ps: 3, pk: 65 }
+    ],
+    why: '속건조·장벽이 무너져 결이 거칠 때',
+    fact: '맞은 자리가 볼록해지는 엠보는 2~3일이면 가라앉지만 중요한 일정은 1~2주 앞두고 받아야 합니다. 눈밑은 진피가 0.5mm라 눈가 전용 제품을 따로 씁니다.'
+  },
+  {
+    key: 'skintox', cat: 'skin', icon: '💦', name: '스킨보톡스 (얼굴 전체)', short: '스킨보톡스',
+    tag: '모공·잔주름', area: ['pore', 'cheek'],
+    eff: { pore: 13, cheek: 4 },
+    pain: 1, time: '10분', down: '거의 없음 (주사 자국)', downDays: 0,
+    keep: '2~3개월', keepM: 3, cycle: '3개월 이후',
+    range: '국산 10만~20만 · 수입 20만~35만',
+    opts: [
+      { id: 'dom', label: '국산', note: '코어톡스·나보타', p1: 20, ps: 1, pk: 20 },
+      { id: 'imp', label: '수입', note: '제오민·엘러간', p1: 30, ps: 1, pk: 30 }
+    ],
+    why: '모공·잔주름·피지가 넓은 면에 퍼져 있을 때',
+    fact: '피부층에 넣는 방식이라 항체 형성이 더 잘 될 수 있습니다. 2개월 안에 반복하면 내성 위험이 올라갑니다. 유지가 2~3개월로 짧아 “가성비”로 보면 반복 비용이 큽니다.'
+  }
+];
+const TX = Object.fromEntries(TREATMENTS.map(t => [t.key, t]));
+
+const PLANS = [
+  {
+    id: 'value', icon: '💡', name: '가성비 입문', sub: '당일 티 안 나고 50만 원 이하',
+    pick: { botox3: 'core', pico: 'p1', skintox: 'dom' },
+    why: '눈에 띄는 변화는 주름에서 먼저 옵니다. 이마·미간 보톡스(국산)에 톤·모공을 얹으면 다운타임이 사실상 0일이라, 중요한 일정 전에도 무리 없이 시작할 수 있습니다.',
+    caveat: '보톡스는 3개월 지나면 힘이 돌아옵니다. 유지하려면 1년에 3~4회로 계산해야 실제 비용이 나옵니다.'
+  },
+  {
+    id: 'balance', icon: '⭐', name: '전문의 추천 밸런스', sub: '가장 나이 어려 보이는 핵심 조합',
+    pick: { eye_rejuran: 'p3', botox3: 'xeomin', shurink: 'p3' },
+    why: '인상을 바꾸는 건 세 곳입니다 — 눈밑 그늘, 표정 주름, 턱선. 이 셋을 건드리는 조합이 같은 돈에서 가장 크게 보입니다. 리쥬란은 4주 간격 3회라 3개월이 걸리니, 보톡스·슈링크를 먼저 시작하세요.',
+    caveat: '눈밑 꺼짐이 뚜렷하면 리쥬란만으로는 부족합니다. 그 경우 눈밑 필러나 재배치로 바꿔야 합니다.'
+  },
+  {
+    id: 'full', icon: '💎', name: '집중 풀케어', sub: '눈밑·탄력·피부결까지 확실하게',
+    pick: { eye_fat: 'conj', botox3: 'allergan', ulthera: 'p1', juvelook: 'p3', potenza: 'p3', pico: 'p5' },
+    why: '구조(눈밑·하관)와 표면(모공·색소)을 같이 잡는 구성입니다. 다만 한 달에 다 하지 말고, 눈밑 재배치 → 6주 뒤 울쎄라 → 그 뒤 피코토닝 순으로 나눠야 붓기가 겹치지 않습니다.',
+    caveat: '400만 원대입니다. 이 조합은 “지금 다 해야 하는 것”이 아니라 1년 계획으로 봐야 합니다.'
+  }
+];
+
+/* 화장품 홈케어 3종 — 2026년 12월 공개 판매 정보 기준 */
+const HOMECARE = [
+  {
+    id: 'retinal', tag: '주름·탄력', icon: '🌙',
+    brand: '셀리맥스', name: '더 비타 A 레티날 샷 타이트닝 부스터',
+    vol: '15ml (+3ml×2 기획)', price: '정가 3만 원 · 할인 2만 원대',
+    key: '레티날 0.1% · 판테놀 · 마트릭실 · 나이아신아마이드',
+    good: '이마·미간 잔주름, 눈가·팔자 초기 주름, 피부결',
+    how: '저녁에 콩알만큼. 첫 2주는 격일, 이후 매일. 낮에는 반드시 자외선 차단.',
+    limit: '이미 깊게 파인 주름은 3~6개월 써도 “옅어짐”까지입니다. 임신·수유 중에는 쓰지 않습니다.',
+    note: '레티날은 레티놀보다 한 단계 빠르게 작용해 자극도 큽니다. 처음이라면 코스알엑스 더 레티놀 0.1 크림(2만 원대)으로 2~3개월 적응한 뒤 올리는 편이 안전합니다.'
+  },
+  {
+    id: 'vitc', tag: '잡티·톤', icon: '🍊',
+    brand: '구달', name: '청귤 비타C 나이아신아마이드 10 흔적 앰플',
+    vol: '30ml', price: '정가 3만 2천 원 · 할인 2만 2천~2만 4천 원',
+    key: '나이아신아마이드(미백) · 비타C 유도체 · 아데노신(주름)',
+    good: '잡티·기미 예방, 칙칙한 톤, 붉은 자국',
+    how: '아침 세안 후 2~3방울. 자외선 차단제를 그 위에 반드시.',
+    limit: '이미 만들어진 진피 기미를 “없애는” 건 아닙니다. 흐려지고 새로 생기는 걸 막는 쪽입니다.',
+    note: '무향료·무에탄올·무실리콘. 비타민C 농도를 밝히지 않아 순수 비타민C 세럼보다 순하지만 변화도 느립니다. 10% 나이아신아마이드는 처음엔 격일로.'
+  },
+  {
+    id: 'barrier', tag: '눈가·장벽', icon: '🧱',
+    brand: '에스트라', name: '아토베리어365 크림',
+    vol: '80ml', price: '정가 3만 3천 원 · 최저가 1만 7천 원대',
+    key: '세라마이드 캡슐 · 콜레스테롤 · 지방산 · 나이아신아마이드',
+    good: '속건조, 각질, 시술 후 예민해진 장벽, 눈가 건조',
+    how: '세안 후 3분 안에 얇게 두 번. 눈가에는 손끝에 남은 양만.',
+    limit: '홍조·열감이 주된 고민이면 진정 특화(판테놀·마데카소사이드) 제형이 맞고, 이 크림은 지질 보충 쪽입니다.',
+    note: '올리브영 크림 부문 6년 연속 1위 제품. 같은 계열에서 가성비를 보려면 일리윤 세라마이드 아토 집중크림(150ml 1만 원대)도 같은 기준을 충족합니다.'
+  }
+];
+
+/* 선크림 3종 */
+const SUNSCREENS = [
+  {
+    id: 'drg', icon: '🧴', tag: '시술 직후 · 민감',
+    brand: '닥터지', name: '그린 마일드 업 선 플러스',
+    vol: '50ml (기획 50+20ml)', spf: 'SPF50+ / PA++++',
+    type: '무기자차 (산화아연·이산화티탄 100%)',
+    price: '정가 4만 원대 · 올리브영 기획 2만 원대(50+20ml)',
+    white: '중간 — 무기자차 중에서는 적은 편, 톤업처럼 보임',
+    feel: '차분하고 보송. 병풀·녹차. 무향에 가까움',
+    good: '레이저·리프팅 직후, 민감·트러블 피부, 임신·수유',
+    bad: '속건조가 올 수 있고 재도포 때 살짝 뻑뻑합니다. 백탁이 아예 없는 건 아닙니다',
+    why: '시술 직후 피부 장벽이 예민할 때 첫 번째로 볼 카드'
+  },
+  {
+    id: 'roundlab', icon: '💧', tag: '촉촉 데일리',
+    brand: '라운드랩', name: '자작나무 수분 선크림',
+    vol: '50ml', spf: 'SPF50+ / PA++++',
+    type: '유기자차 (하이브리드 포뮬러)',
+    price: '정가 2만 5천 원 · 세일 1만 7천 원대',
+    white: '거의 없음',
+    feel: '에센스처럼 얇게 퍼짐. 메이크업 밀림 적음',
+    good: '건조한 피부, 매일 아침 빠르게 바르고 싶은 사람',
+    bad: '초지성은 여름에 번들거릴 수 있고, 예민한 피부는 따갑다고 느낄 수 있습니다',
+    why: '차단은 되는데 “선크림 같지 않은” 사용감이 필요할 때'
+  },
+  {
+    id: 'cfc', icon: '✨', tag: '지성 · 남성 · 톤업',
+    brand: '셀퓨전씨', name: '레이저 UV 썬스크린',
+    vol: '50ml', spf: 'SPF50+ / PA++++',
+    type: '혼합자차 (유기+무기)',
+    price: '4만 원대 (판매처별 차이)',
+    white: '적음 — 자연스러운 톤업',
+    feel: '유분기 적고 보송·매트. 뻑뻑하다는 후기도 있음',
+    good: '지성·복합성, 남성, 파데프리 대용, 피부과 시술 후',
+    bad: '속건조·향·약한 눈시림 호소가 있고, 리뉴얼 후 베이스가 밀린다는 후기도 있습니다',
+    why: '번들거림 없이 톤까지 정리하고 싶을 때'
+  }
+];
+
+/* 화장품으로 되는 것 / 안 되는 것 */
+const HOME_LIMITS = [
+  ['초기 잔주름 (표정 주름)', '레티놀·레티날 12주 이상 → 옅어짐', 'ok'],
+  ['피부결·모공', '나이아신아마이드·BHA·레티노이드 → 결 정돈', 'ok'],
+  ['잡티 예방·톤', '비타민C·나이아신아마이드 + 자외선 차단', 'ok'],
+  ['속건조·장벽', '세라마이드·콜레스테롤·지방산', 'ok'],
+  ['홍조·민감', '진정 성분으로 “완화”까지 (원인 제거는 아님)', 'part'],
+  ['이미 불룩한 눈밑 지방', '지방 자체는 화장품으로 줄지 않음 → 재배치 영역', 'no'],
+  ['꺼진 눈물고랑', '볼륨은 채워야 함 → 필러·재배치', 'no'],
+  ['처진 턱선·이중턱', '지방·근막 문제 → 리프팅·융해·수술', 'no'],
+  ['깊은 팔자 골', '접힌 선은 당겨야 함 → 리프팅·볼륨', 'no'],
+  ['진피 기미', '옅어질 수는 있어도 “제거”는 어려움', 'part']
+];
+
+const CHECKLIST = [
+  ['눈밑 그늘이 색소형·혈관형·구조형 중 무엇인지 먼저 물어보기', '유형을 틀리면 토닝을 반복해도 효과가 0에 가깝습니다. 피부를 옆으로 당겼을 때 색이 남는지로 갈립니다.'],
+  ['견적서에 마취비·부가세·팁값·사후관리가 포함인지 확인', '이벤트가로 상담하고 마취비·팁값이 붙어 30% 이상 올라가는 경우가 흔합니다.'],
+  ['보톡스는 제품명과 유닛 수를 물어보기', '“국산/수입”보다 중요한 건 3개월 이내 재시술 여부와 누적 용량입니다.'],
+  ['리프팅은 샷 수보다 깊이별 배분을 물어보기', '4.5mm(근막)와 3.0mm(진피)에 몇 샷인지가 결과를 가릅니다.'],
+  ['필러·쥬베룩은 제품명과 바이알 개봉 여부 확인', '한 바이알을 나눠 쓰면 감염→결절 위험이 커집니다.'],
+  ['이벤트가 조건(첫 방문·1회 한정·VAT 별도) 확인', '두 번째 방문부터 정가로 오르는 구조가 많습니다.'],
+  ['중요한 일정은 다운타임 +2주 여유 두기', '붓기·멍은 예상보다 오래갑니다. 촬영·상견례는 최소 2주.'],
+  ['담당 의료진이 피부과 전문의인지 확인', '“피부과”라는 진료과목 표기와 전문의 자격은 별개입니다.'],
+  ['임신·수유·항응고제·켈로이드 병력은 먼저 말하기', '레티노이드·필러·레이저 모두 금기가 갈립니다.'],
+  ['“오늘 결제하면 할인”은 과잉진료 신호로 보기', '다음 날 결정해도 되는지 물어보세요. 대부분 됩니다.']
 ];
 
 const DEBUG = /[?&]debug=1/.test(location.search);
 const els = {};
 const S = {
   src: null, face: null, rois: null, masks: null, metrics: null, scores: null,
-  baseAge: 0, toggles: { eye: false, botox: false, lifting: false, tone: false },
+  baseAge: 0, toggles: {}, picks: {}, cat: 'all', open: {},
   actualAge: null, mode: 'mesh', afterCache: null, afterKey: '',
-  clip: 0, busy: false, sample: false, lm: null
+  clip: 0, busy: false, sample: false, lm: null, plan: null
 };
 
-/* ── 유틸 ── */
+/* ── util ── */
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const lerp = (a, b, t) => a + (b - a) * t;
 const smooth = (a, b, t) => { const x = clamp((t - a) / (b - a || 1e-6), 0, 1); return x * x * (3 - 2 * x); };
@@ -99,6 +437,7 @@ function centroid(pts) {
   return { x: x / pts.length, y: y / pts.length };
 }
 const tick = (ms) => new Promise(r => setTimeout(r, ms));
+const fmt = (v) => (Math.round(v * 10) / 10).toLocaleString('ko-KR');
 
 /* ── 1. 이미지 ── */
 async function loadImageFromBlob(blob) {
@@ -206,8 +545,6 @@ function faceBoxFromLandmarks(lm, W, H) {
   const w = Math.max(1, x1 - x0), h = Math.max(1, y1 - y0);
   return { cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, w, h, top: y0, bottom: y1, src: 'mesh' };
 }
-
-/* ── 3. 얼굴 폭 기준 정규화 ── */
 function normalizeToFace(canvasA, faceA, targetW, maxDim, maxUp) {
   let scale = clamp(targetW / faceA.w, 0.1, maxUp || 4);
   let W = Math.round(canvasA.width * scale);
@@ -217,13 +554,12 @@ function normalizeToFace(canvasA, faceA, targetW, maxDim, maxUp) {
   const c = resizeCanvas(canvasA, W, H);
   const k = scale * cap;
   return {
-    canvas: c,
-    k,
+    canvas: c, k,
     face: { cx: faceA.cx * k, cy: faceA.cy * k, w: faceA.w * k, h: faceA.h * k, top: faceA.top * k, bottom: faceA.bottom * k }
   };
 }
 
-/* ── 4. 부위 영역 ── */
+/* ── 3. 부위 영역 ── */
 const rect = (cx, cy, w, h) => ({ x0: cx - w / 2, y0: cy - h / 2, x1: cx + w / 2, y1: cy + h / 2 });
 const midRect = (a, b, w, h) => rect((a.x + b.x) / 2, (a.y + b.y) / 2, w, h);
 
@@ -248,23 +584,30 @@ function roisFromLandmarks(lm, W, H, face) {
   const rois = {
     forehead: {
       x0: cx - fw * 0.25, x1: cx + fw * 0.25,
-      y0: topY + foreSpan * 0.30,
-      y1: browY - foreSpan * 0.18
+      y0: topY + foreSpan * 0.30, y1: browY - foreSpan * 0.18
     },
     glabella: rect(P(168).x, noseY - fh * 0.045, fw * 0.085, fh * 0.075),
     eyeL: rect(lidL.x, lidL.y + fh * 0.055, fw * 0.14, fh * 0.040),
     eyeR: rect(lidR.x, lidR.y + fh * 0.055, fw * 0.14, fh * 0.040),
+    bagL: rect(lidL.x, lidL.y + fh * 0.028, fw * 0.13, fh * 0.024),
+    bagR: rect(lidR.x, lidR.y + fh * 0.028, fw * 0.13, fh * 0.024),
+    troughL: rect(lidL.x, lidL.y + fh * 0.082, fw * 0.13, fh * 0.030),
+    troughR: rect(lidR.x, lidR.y + fh * 0.082, fw * 0.13, fh * 0.030),
     crowL: rect(eyeLc.x + outL * fw * 0.155, eyeLc.y + fh * 0.020, fw * 0.06, fh * 0.05),
     crowR: rect(eyeRc.x + outR * fw * 0.155, eyeRc.y + fh * 0.020, fw * 0.06, fh * 0.05),
     cheekL: rect(eyeLc.x + outL * fw * 0.07, lerp(noseY, mouthY, 0.42), fw * 0.15, fh * 0.10),
     cheekR: rect(eyeRc.x + outR * fw * 0.07, lerp(noseY, mouthY, 0.42), fw * 0.15, fh * 0.10),
+    sideL: rect(eyeLc.x + outL * fw * 0.185, lerp(noseY, mouthY, 0.34), fw * 0.085, fh * 0.10),
+    sideR: rect(eyeRc.x + outR * fw * 0.185, lerp(noseY, mouthY, 0.34), fw * 0.085, fh * 0.10),
     nasoL: midRect(P(129), P(61), fw * 0.09, fh * 0.11),
     nasoR: midRect(P(358), P(291), fw * 0.09, fh * 0.11),
     jawL: rect(lerp(P(172).x, p152.x, 0.40), lerp(P(172).y, chinY, 0.40), fw * 0.13, fh * 0.085),
-    jawR: rect(lerp(P(397).x, p152.x, 0.40), lerp(P(397).y, chinY, 0.40), fw * 0.13, fh * 0.085)
+    jawR: rect(lerp(P(397).x, p152.x, 0.40), lerp(P(397).y, chinY, 0.40), fw * 0.13, fh * 0.085),
+    submental: rect(cx, chinY + fh * 0.075, fw * 0.30, fh * 0.09),
+    nose: rect(P(4).x, noseY + fh * 0.02, fw * 0.13, fh * 0.08)
   };
   rois.liftBand = { y0: lerp(noseY, mouthY, 0.55), y1: chinY + fh * 0.02 };
-  rois.anchor = { browY, noseY, mouthY, chinY, chin: p152, eyeLc, eyeRc, lidL, lidR };
+  rois.anchor = { browY, noseY, mouthY, chinY, chin: p152, eyeLc, eyeRc, lidL, lidR, outL, outR };
   return rois;
 }
 
@@ -277,21 +620,30 @@ function roisProportional(face) {
     glabella: rect(cx, y(0.34), fw * 0.10, fh * 0.06),
     eyeL: rect(x(0.35), y(0.44), fw * 0.15, fh * 0.05),
     eyeR: rect(x(0.65), y(0.44), fw * 0.15, fh * 0.05),
+    bagL: rect(x(0.35), y(0.415), fw * 0.13, fh * 0.03),
+    bagR: rect(x(0.65), y(0.415), fw * 0.13, fh * 0.03),
+    troughL: rect(x(0.35), y(0.485), fw * 0.13, fh * 0.035),
+    troughR: rect(x(0.65), y(0.485), fw * 0.13, fh * 0.035),
     crowL: rect(x(0.20), y(0.44), fw * 0.09, fh * 0.08),
     crowR: rect(x(0.80), y(0.44), fw * 0.09, fh * 0.08),
     cheekL: rect(x(0.35), y(0.58), fw * 0.15, fh * 0.09),
     cheekR: rect(x(0.65), y(0.58), fw * 0.15, fh * 0.09),
+    sideL: rect(x(0.20), y(0.57), fw * 0.085, fh * 0.10),
+    sideR: rect(x(0.80), y(0.57), fw * 0.085, fh * 0.10),
     nasoL: rect(x(0.43), y(0.64), fw * 0.09, fh * 0.11),
     nasoR: rect(x(0.57), y(0.64), fw * 0.09, fh * 0.11),
     jawL: rect(x(0.31), y(0.83), fw * 0.16, fh * 0.10),
-    jawR: rect(x(0.69), y(0.83), fw * 0.16, fh * 0.10)
+    jawR: rect(x(0.69), y(0.83), fw * 0.16, fh * 0.10),
+    submental: rect(cx, y(0.995), fw * 0.30, fh * 0.09),
+    nose: rect(cx, y(0.47), fw * 0.13, fh * 0.08)
   };
   rois.liftBand = { y0: y(0.60), y1: y(0.98) };
   rois.anchor = {
     browY: y(0.31), noseY: y(0.43), mouthY: y(0.66), chinY: y(0.94),
     chin: { x: cx, y: y(0.94) },
     eyeLc: { x: x(0.35), y: y(0.44) }, eyeRc: { x: x(0.65), y: y(0.44) },
-    lidL: { x: x(0.35), y: y(0.45) }, lidR: { x: x(0.65), y: y(0.45) }
+    lidL: { x: x(0.35), y: y(0.45) }, lidR: { x: x(0.65), y: y(0.45) },
+    outL: -1, outR: 1
   };
   return rois;
 }
@@ -306,7 +658,7 @@ function clampRois(rois, W, H) {
   });
 }
 
-/* ── 5. 픽셀 지표 (측정) ── */
+/* ── 4. 픽셀 지표 ── */
 function prepPixels(canvas) {
   const W = canvas.width, H = canvas.height;
   const data = canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, W, H).data;
@@ -331,10 +683,12 @@ function regionStats(px, r) {
   const y0 = clamp(Math.round(r.y0), 2, H - 3), y1 = clamp(Math.round(r.y1), y0 + 2, H - 2);
   let sum = 0, n = 0;
   const hgx = new Uint32Array(256), hgy = new Uint32Array(256), hm = new Uint32Array(256);
+  const hl = new Uint32Array(256);
   for (let y = y0; y <= y1; y++) {
     for (let x = x0; x <= x1; x++) {
       const i = y * W + x;
       sum += lum[i]; n++;
+      hl[Math.min(255, lum[i] | 0)]++;
       const ax = Math.min(255, Math.abs(gx[i]) * 2.2) | 0;
       const ay = Math.min(255, Math.abs(gy[i]) * 2.2) | 0;
       const am = Math.min(255, Math.hypot(gx[i], gy[i]) * 2.2) | 0;
@@ -346,10 +700,48 @@ function regionStats(px, r) {
     for (let v = 0; v < 256; v++) { acc += hist[v]; if (acc >= target) return v / 2.2; }
     return 0;
   };
-  return { lum: n ? sum / n : 0, p85x: pct(hgx, .85), p85y: pct(hgy, .85), p85m: pct(hm, .85), n };
+  const pctRaw = (hist, q) => {
+    let acc = 0; const target = n * q;
+    for (let v = 0; v < 256; v++) { acc += hist[v]; if (acc >= target) return v; }
+    return 0;
+  };
+  return {
+    lum: n ? sum / n : 0, p85x: pct(hgx, .85), p85y: pct(hgy, .85), p85m: pct(hm, .85),
+    p25lum: pctRaw(hl, .28), p15lum: pctRaw(hl, .15), n
+  };
 }
 
-/* 측정용 피부 마스크 — 턱선 폭(jowl) 계산에 쓰이는 기존 방식 그대로 유지 */
+/* 색(크로마) 통계 — 홍조·잡티·칙칙함 */
+function chromaStats(px, r) {
+  const { W, H, data } = px;
+  const x0 = clamp(Math.round(r.x0), 2, W - 3), x1 = clamp(Math.round(r.x1), x0 + 2, W - 2);
+  const y0 = clamp(Math.round(r.y0), 2, H - 3), y1 = clamp(Math.round(r.y1), y0 + 2, H - 2);
+  let n = 0, sumRed = 0, sumYel = 0, sumL = 0;
+  const vals = [];
+  for (let y = y0; y <= y1; y += 1) {
+    for (let x = x0; x <= x1; x += 1) {
+      const p = (y * W + x) * 4;
+      const R = data[p], G = data[p + 1], B = data[p + 2];
+      const L = 0.299 * R + 0.587 * G + 0.114 * B;
+      if (L < 12) continue;
+      const red = (R - G) / L;
+      const yel = (0.5 * (R + G) - B) / L;
+      sumRed += red; sumYel += yel; sumL += L; n++;
+      vals.push(red);
+    }
+  }
+  if (!n) return { red: 0.28, yellow: 0.3, lum: 120, std: 0.025, spread: 0.03 };
+  const meanRed = sumRed / n;
+  let varSum = 0;
+  for (let i = 0; i < vals.length; i++) { const d = vals[i] - meanRed; varSum += d * d; }
+  vals.sort((a, b) => a - b);
+  const q = (p) => vals[Math.min(vals.length - 1, Math.floor(vals.length * p))];
+  return {
+    red: meanRed, yellow: sumYel / n, lum: sumL / n,
+    std: Math.sqrt(varSum / n), spread: q(0.85) - q(0.15)
+  };
+}
+
 function buildMeasureMask(canvas) {
   const W = canvas.width, H = canvas.height;
   const d = canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, W, H).data;
@@ -368,7 +760,7 @@ function buildMeasureMask(canvas) {
 }
 
 function jowlFromMask(mask, W, H, yTop, yJaw) {
-  if (!mask) return 0.92;
+  if (!mask) return 0.95;
   const width = (yy) => {
     yy = clamp(Math.round(yy), 1, H - 1);
     let first = -1, last = -1;
@@ -378,7 +770,7 @@ function jowlFromMask(mask, W, H, yTop, yJaw) {
     return (first >= 0 && last > first) ? last - first : 0;
   };
   const a = width(yTop), b = width(yJaw);
-  if (!a || !b) return 0.92;
+  if (!a || !b) return 0.95;
   return clamp(b / a, 0.7, 1.3);
 }
 
@@ -386,46 +778,74 @@ function measure(px, rois, face) {
   const st = (r) => regionStats(px, r);
   const f = st(rois.forehead), g = st(rois.glabella);
   const eL = st(rois.eyeL), eR = st(rois.eyeR);
+  const tL = st(rois.troughL), tR = st(rois.troughR);
   const cL = st(rois.crowL), cR = st(rois.crowR);
   const chL = st(rois.cheekL), chR = st(rois.cheekR);
+  const sL = st(rois.sideL), sR = st(rois.sideR);
   const nL = st(rois.nasoL), nR = st(rois.nasoR);
   const jL = st(rois.jawL), jR = st(rois.jawR);
+  const sm = st(rois.submental);
+  const nz = st(rois.nose);
 
   const cheekLum = (chL.lum + chR.lum) / 2 || 1;
   const undereyeLum = (eL.lum + eR.lum) / 2;
+  const underDarkLum = (eL.p25lum + eR.p25lum) / 2;
+  const troughLum = (tL.lum + tR.lum) / 2;
+
+  /* 좌우 조명 차이를 없애기 위해 같은 쪽 볼과 비교 */
+  const hollowL = clamp(1 - sL.lum / (chL.lum || 1), -0.2, 0.4);
+  const hollowR = clamp(1 - sR.lum / (chR.lum || 1), -0.2, 0.4);
+
+  const chC = chromaStats(px, rois.cheekL);
+  const chC2 = chromaStats(px, rois.cheekR);
+  const fC = chromaStats(px, rois.forehead);
+  const red = (chC.red + chC2.red) / 2;
+  const redSpread = (chC.spread + chC2.spread + fC.spread) / 3;
+
   const yTop = Math.round(lerp(rois.anchor.noseY, rois.anchor.mouthY, 0.30));
   const yJaw = Math.round(lerp(rois.anchor.mouthY, rois.anchor.chinY, 0.66));
 
   return {
-    dark: undereyeLum / cheekLum,
+    darkDepth: clamp(1 - underDarkLum / cheekLum, 0, 0.6),
+    bag: Math.max(eL.p85y, eR.p85y),
+    trough: clamp(1 - troughLum / cheekLum, 0, 0.6),
     crow: Math.max(cL.p85m, cR.p85m),
     fold: (nL.p85x + nR.p85x) / 2,
+    hollow: (hollowL + hollowR) / 2,
     tex: (chL.p85m + chR.p85m) / 2,
+    pore: nz.p85m,
     jawSharp: (jL.p85x + jR.p85x) / 2,
     wrinkle: f.p85y * 0.62 + g.p85x * 0.38,
-    jowl: px.maskW ? jowlFromMask(px.maskW, px.W, px.H, yTop, yJaw) : 0.92,
-    cheekLum, undereyeLum
+    fore: f.p85y, glab: g.p85x,
+    jowl: px.maskW ? jowlFromMask(px.maskW, px.W, px.H, yTop, yJaw) : 0.95,
+    submental: clamp(1 - sm.lum / cheekLum, 0, 0.7),
+    mottle: Math.max(chC.spread, chC2.spread, fC.spread),
+    mottleSd: Math.max(chC.std, chC2.std, fC.std),
+    dull: clamp(1 - cheekLum / 205, 0, 0.6),
+    red, redVar: redSpread,
+    cheekLum, undereyeLum, underDarkLum, troughLum,
+    yellow: (chC.yellow + chC2.yellow) / 2
   };
 }
 
 function scoresFromMetrics(m) {
   return {
-    forehead: clamp(100 - 78 * norm(m.wrinkle, CAL.wrForehead), 15, 98),
-    eye:      clamp(100 - 60 * norm(m.dark, CAL.dark) - 40 * norm(m.crow, CAL.crow), 15, 98),
-    cheek:    clamp(100 - 55 * norm(m.fold, CAL.fold) - 55 * norm(m.tex, CAL.tex), 15, 98),
-    jaw:      clamp(56 + 30 * norm(m.jawSharp, CAL.jawSharp) - 18 * norm(m.jowl, CAL.jowl), 15, 98)
+    eye:     clamp(100 - 52 * norm(m.darkDepth, CAL.darkDepth) - 24 * norm(m.bag, CAL.bag) - 18 * norm(m.trough, CAL.trough), 12, 98),
+    wrinkle: clamp(100 - 68 * norm(m.wrinkle, CAL.wrinkle) - 26 * norm(m.crow, CAL.crow), 12, 98),
+    cheek:   clamp(100 - 48 * norm(m.fold, CAL.fold) - 30 * norm(m.hollow, CAL.hollow) - 22 * norm(m.tex, CAL.tex), 12, 98),
+    jaw:     clamp(64 + 20 * norm(m.jawSharp, CAL.jawSharp) - 16 * norm(m.jowl, CAL.jowl) - 16 * norm(m.submental, CAL.submental), 12, 98),
+    pore:    clamp(100 - 52 * norm(m.tex, CAL.tex) - 30 * norm(m.pore, CAL.pore), 12, 98),
+    tone:    clamp(100 - 46 * norm(m.mottle, CAL.mottle) - 22 * norm(m.dull, CAL.dull) - 18 * norm(m.yellow, CAL.yellow), 12, 98),
+    redness: clamp(100 - 54 * norm(m.red, CAL.red) - 26 * norm(m.redVar, CAL.redVar), 12, 98)
   };
 }
-const overall = (s) =>
-  s.forehead * WEIGHT.forehead + s.eye * WEIGHT.eye + s.cheek * WEIGHT.cheek + s.jaw * WEIGHT.jaw;
-
+const overall = (s) => AREAS.reduce((a, k) => a + s[k.key] * AREA_WEIGHT[k.key], 0);
 function ageFrom(score) {
   const t = clamp((100 - score) / 100, 0, 1);
-  return Math.round(clamp(20 + 62 * Math.pow(t, 0.72), 19, 78));
+  return Math.round(clamp(15 + 57 * Math.pow(t, 0.74), 18, 74));
 }
 
-/* ── 6. 보정 마스크 (얼굴 타원 − 이목구비) ── */
-/* MediaPipe 얼굴 메시 인덱스 */
+/* ── 5. 보정 마스크 ── */
 const OVAL_IDX = [10, 338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288, 397, 365, 379, 378,
   400, 377, 152, 148, 176, 149, 150, 136, 172, 58, 132, 93, 234, 127, 162, 21, 54, 103, 67, 109];
 const EYE_L_IDX = [33, 7, 163, 144, 145, 153, 154, 155, 133, 173, 157, 158, 159, 160, 161, 246];
@@ -438,7 +858,7 @@ const LIP_IDX = [61, 146, 91, 181, 84, 17, 314, 405, 321, 375, 291, 308, 324, 31
 function buildMasks(canvas, face, lm) {
   const W = canvas.width, H = canvas.height;
   const fw = face.w, fh = face.h;
-  const feather = Math.max(2.5, fw * 0.024);
+  const feather = Math.max(2.5, fw * 0.026);
 
   const faceC = mkCanvas(W, H, true);
   const fx = faceC.getContext('2d');
@@ -457,52 +877,91 @@ function buildMasks(canvas, face, lm) {
   }
   fx.restore();
 
-  const exC = mkCanvas(W, H, true);
-  const ex = exC.getContext('2d');
-  ex.fillStyle = '#000';
-  ex.fillRect(0, 0, W, H);
-  if (lm) {
-    ex.save();
-    ex.filter = `blur(${Math.max(2, fw * 0.016)}px)`;
-    ex.fillStyle = '#fff';
+  const makeEx = (eyeK, eyeDy, featherK, lipFeather) => {
+    const c = mkCanvas(W, H, true);
+    const x = c.getContext('2d');
+    x.fillStyle = '#000';
+    x.fillRect(0, 0, W, H);
+    if (!lm) return c;
+    x.save();
+    x.filter = `blur(${Math.max(1.6, fw * featherK)}px)`;
+    x.fillStyle = '#fff';
     const P = (i) => ({ x: lm[i].x * W, y: lm[i].y * H });
     const grow = (idx, k, dy) => {
       const pts = idx.map(P);
-      const c = centroid(pts);
-      return pts.map(p => ({ x: c.x + (p.x - c.x) * k, y: c.y + (p.y - c.y) * k + (dy || 0) * fh }));
+      const cc = centroid(pts);
+      return pts.map(p => ({ x: cc.x + (p.x - cc.x) * k, y: cc.y + (p.y - cc.y) * k + (dy || 0) * fh }));
     };
-    polyPath(ex, grow(EYE_L_IDX, 1.30)); ex.fill();
-    polyPath(ex, grow(EYE_R_IDX, 1.30)); ex.fill();
-    polyPath(ex, grow(BROW_L_IDX, 1.40, -0.006)); ex.fill();
-    polyPath(ex, grow(BROW_R_IDX, 1.40, -0.006)); ex.fill();
-    polyPath(ex, grow(LIP_IDX, 1.26, 0.004)); ex.fill();
+    polyPath(x, grow(EYE_L_IDX, eyeK, eyeDy)); x.fill();
+    polyPath(x, grow(EYE_R_IDX, eyeK, eyeDy)); x.fill();
+    polyPath(x, grow(BROW_L_IDX, 1.38, -0.006)); x.fill();
+    polyPath(x, grow(BROW_R_IDX, 1.38, -0.006)); x.fill();
+    x.filter = `blur(${Math.max(0.8, fw * (lipFeather || featherK))}px)`;
+    polyPath(x, grow(LIP_IDX, 1.31, 0.004)); x.fill();
     [98, 327].forEach(i => {
       const p = P(i);
-      ex.beginPath();
-      ex.ellipse(p.x, p.y, fw * 0.034, fh * 0.017, 0, 0, Math.PI * 2);
-      ex.fill();
+      x.beginPath();
+      x.ellipse(p.x, p.y, fw * 0.034, fh * 0.016, 0, 0, Math.PI * 2);
+      x.fill();
     });
-    ex.restore();
+    x.restore();
+    return c;
+  };
+  /* 이목구비 원본 복원용 — 보정 결과 위에 원본을 다시 얹어 경계를 살린다 */
+  const featC = mkCanvas(W, H, true);
+  {
+    const fx2 = featC.getContext('2d');
+    fx2.fillStyle = '#000'; fx2.fillRect(0, 0, W, H);
+    if (lm) {
+      const P = (i) => ({ x: lm[i].x * W, y: lm[i].y * H });
+      const grow2 = (idx, k, dy) => {
+        const pts = idx.map(P);
+        const cc = centroid(pts);
+        return pts.map(p => ({ x: cc.x + (p.x - cc.x) * k, y: cc.y + (p.y - cc.y) * k + (dy || 0) * fh }));
+      };
+      fx2.save();
+      fx2.filter = `blur(${Math.max(1, fw * 0.004)}px)`;
+      fx2.fillStyle = '#fff';
+      polyPath(fx2, grow2(EYE_L_IDX, 1.16)); fx2.fill();
+      polyPath(fx2, grow2(EYE_R_IDX, 1.16)); fx2.fill();
+      polyPath(fx2, grow2(BROW_L_IDX, 1.12, -0.004)); fx2.fill();
+      polyPath(fx2, grow2(BROW_R_IDX, 1.12, -0.004)); fx2.fill();
+      polyPath(fx2, grow2(LIP_IDX, 1.12, 0.003)); fx2.fill();
+      [98, 327].forEach(i => {
+        const p = P(i);
+        fx2.beginPath();
+        fx2.ellipse(p.x, p.y, fw * 0.03, fh * 0.014, 0, 0, Math.PI * 2);
+        fx2.fill();
+      });
+      fx2.restore();
+    }
   }
 
+  /* 눈 전체(눈꺼풀 포함) 제외 — 피부 보정용 */
+  const exC = makeEx(1.12, -0.002, 0.014, 0.0035);
+  /* 눈꺼풀 아래(애교살·다크서클)는 살린다 — 눈밑 전용 */
+  const exUC = makeEx(0.86, -0.014, 0.006, 0.0035);
+
   const fd = fx.getImageData(0, 0, W, H).data;
-  const ed = ex.getImageData(0, 0, W, H).data;
+  const ed = exC.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, W, H).data;
+  const edU = exUC.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, W, H).data;
   const mask = new Uint8Array(W * H);
+  const under = new Uint8Array(W * H);
   const img = new ImageData(W, H);
   for (let i = 0, p = 0; i < W * H; i++, p += 4) {
-    const v = (fd[p] / 255) * (1 - ed[p] / 255);
+    const face = fd[p] / 255;
+    const v = face * (1 - ed[p] / 255);
     mask[i] = (v * 255) | 0;
+    under[i] = ((face * (1 - edU[p] / 255)) * 255) | 0;
     img.data[p] = 255; img.data[p + 1] = 255; img.data[p + 2] = 255;
     img.data[p + 3] = mask[i];
   }
   const maskC = mkCanvas(W, H, true);
   maskC.getContext('2d').putImageData(img, 0, 0);
-
-  /* 이목구비 위에도 살짝만(0.12) — 블러가 닿지 않게 하면서 경계만 부드럽게 */
-  return { data: mask, canvas: maskC, simple: !lm };
+  return { data: mask, under, canvas: maskC, feat: featC, simple: !lm };
 }
 
-/* ── 7. 시뮬레이션 필터 ── */
+/* ── 6. 보정 파이프라인 ── */
 function blurCopy(src, radius) {
   const c = mkCanvas(src.width, src.height, true);
   const x = c.getContext('2d');
@@ -512,11 +971,24 @@ function blurCopy(src, radius) {
   x.filter = 'none';
   return c;
 }
+function dirBlur(src, sx, sy, radius) {
+  const w = src.width, h = src.height;
+  const tw = Math.max(2, Math.round(w * sx)), th = Math.max(2, Math.round(h * sy));
+  const small = mkCanvas(tw, th, true);
+  const s = small.getContext('2d');
+  s.imageSmoothingQuality = 'high';
+  s.filter = `blur(${radius}px)`;
+  s.drawImage(src, 0, 0, tw, th);
+  const big = mkCanvas(w, h, true);
+  const b = big.getContext('2d', { willReadFrequently: true });
+  b.imageSmoothingQuality = 'high';
+  b.drawImage(small, 0, 0, w, h);
+  return big;
+}
 function maskCompose(layer, maskCanvas, out) {
   const c = out || mkCanvas(layer.width, layer.height, true);
   const x = c.getContext('2d');
   x.clearRect(0, 0, c.width, c.height);
-  x.globalCompositeOperation = 'source-over';
   x.drawImage(layer, 0, 0);
   if (maskCanvas) {
     x.globalCompositeOperation = 'destination-in';
@@ -541,36 +1013,129 @@ function radialLayer(scratch, cx, cy, rx, ry, stops) {
   return scratch;
 }
 
-/* 부드러운 리프팅용 국소 워프 — 얼굴 타원 안쪽에서만, 경계에서 0으로 수렴 */
-function applyLiftWarp(ctx, W, H, face, rois, maskData) {
+/* 시술 조합 → 보정 강도 */
+function strengthMap(T) {
+  const on = (k) => !!T[k];
+  const skin = Math.min(1, (on('pico') ? .55 : 0) + (on('skintox') ? .5 : 0) + (on('rejuran') ? .32 : 0) + (on('juvelook') ? .22 : 0) + (on('potenza') ? .24 : 0));
+  const lift = on('ulthera') ? 1 : on('thread') ? .85 : on('shurink') ? .62 : on('inmode') ? .55 : 0;
+  const eye = on('eye_fat') ? 1 : on('eye_filler') ? .8 : on('eye_rejuran') ? .55 : 0;
+  const volume = on('juvelook') ? .8 : on('filler_naso') ? .75 : 0;
+  return {
+    skin, lift, eye, volume,
+    wrinkle: on('botox3') ? 1 : 0,
+    red: on('pico') ? 1 : on('skintox') ? .5 : 0,
+    tex: on('potenza') ? 1 : on('skintox') ? .8 : on('rejuran') ? .5 : 0,
+    bag: on('eye_fat') ? 1 : 0,
+    any: Object.values(T).some(Boolean)
+  };
+}
+
+/* 얼굴 안에서만, 코·수염 부위는 약하게 */
+function buildGuards(W, H, face, rois) {
+  const g = new Float32Array(W * H).fill(1);
+  const fw = face.w, fh = face.h, cx = face.cx;
+  const noseY = rois.anchor ? rois.anchor.noseY : face.cy;
+  const chinY = rois.anchor ? rois.anchor.chinY : face.cy + fh * .45;
+  const ncy = lerp(noseY, chinY, -0.12);
+  const nrx = fw * 0.105, nry = fh * 0.115;
+  for (let y = 0; y < H; y++) {
+    const ny = (y - ncy) / nry;
+    if (Math.abs(ny) > 1.2) continue;
+    for (let x = Math.max(0, Math.floor(cx - nrx * 1.2)); x < Math.min(W, cx + nrx * 1.2); x++) {
+      const nx = (x - cx) / nrx;
+      const e = nx * nx + ny * ny;
+      if (e >= 1) continue;
+      const w = (1 - e) * (1 - e);
+      g[y * W + x] = Math.min(g[y * W + x], 1 - 0.62 * w);
+    }
+  }
+  const by0 = Math.round(noseY + fh * 0.055), by1 = Math.round(chinY - fh * 0.01);
+  for (let y = Math.max(0, by0); y < Math.min(H, by1); y++) {
+    const t = smooth(0, 0.18, (y - by0) / Math.max(1, by1 - by0));
+    for (let x = Math.max(0, Math.floor(cx - fw * 0.24)); x < Math.min(W, cx + fw * 0.24); x++) {
+      g[y * W + x] *= 1 - 0.42 * t;
+    }
+  }
+  return g;
+}
+
+/* 국소 영역 가중치 캔버스 */
+function roiWeight(W, H, items) {
+  const c = mkCanvas(W, H, true);
+  const x = c.getContext('2d');
+  items.forEach(it => {
+    const r = it.r;
+    if (!r) return;
+    const cx = (r.x0 + r.x1) / 2, cy = (r.y0 + r.y1) / 2;
+    const rx = Math.max(6, (r.x1 - r.x0) * (it.kx || 0.85));
+    const ry = Math.max(6, (r.y1 - r.y0) * (it.ky || 0.95));
+    x.save();
+    x.translate(cx, cy);
+    x.scale(rx, ry);
+    const g = x.createRadialGradient(0, 0, 0, 0, 0, 1);
+    g.addColorStop(0, `rgba(255,255,255,${it.s})`);
+    g.addColorStop(0.55, `rgba(255,255,255,${(it.s * 0.8).toFixed(3)})`);
+    g.addColorStop(1, 'rgba(255,255,255,0)');
+    x.fillStyle = g;
+    x.beginPath(); x.arc(0, 0, 1, 0, Math.PI * 2); x.fill();
+    x.restore();
+  });
+  return c;
+}
+
+/* 방향성 블러로 주름선만 눌러 펴기 */
+function flattenLines(ctx, W, H, weightC, blurC, mask, strength, minDelta) {
+  const wd = weightC.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, W, H).data;
+  const bd = blurC.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, W, H).data;
+  const img = ctx.getImageData(0, 0, W, H);
+  const d = img.data;
+  for (let i = 0, p = 0; i < W * H; i++, p += 4) {
+    const w = wd[p + 3] / 255;
+    if (w < 0.02) continue;
+    const m = mask[i] / 255;
+    if (m < 0.03) continue;
+    const Y = 0.299 * d[p] + 0.587 * d[p + 1] + 0.114 * d[p + 2];
+    const Yb = 0.299 * bd[p] + 0.587 * bd[p + 1] + 0.114 * bd[p + 2];
+    const delta = Yb - Y;
+    if (delta < minDelta) continue;
+    const k = Math.min(1, delta / (minDelta * 2.6)) * strength * w * m;
+    const add = delta * k * 0.92;
+    d[p] += add; d[p + 1] += add; d[p + 2] += add;
+  }
+  ctx.putImageData(img, 0, 0);
+}
+
+/* 리프팅용 국소 워프 — 얼굴 안쪽에서만, 경계에서 0으로 수렴 */
+function applyLiftWarp(ctx, W, H, face, rois, maskData, amp) {
   const fw = face.w, fh = face.h;
   const noseY = rois.anchor.noseY, chinY = rois.anchor.chinY;
-  const x0 = clamp(Math.floor(face.cx - fw * 0.60), 0, W - 3);
-  const x1 = clamp(Math.ceil(face.cx + fw * 0.60), x0 + 3, W - 1);
-  const y0 = clamp(Math.floor(noseY - fh * 0.05), 0, H - 3);
-  const y1 = clamp(Math.ceil(chinY + fh * 0.015), y0 + 4, H - 1);
+  const x0 = clamp(Math.floor(face.cx - fw * 0.62), 0, W - 3);
+  const x1 = clamp(Math.ceil(face.cx + fw * 0.62), x0 + 3, W - 1);
+  const y0 = clamp(Math.floor(noseY - fh * 0.10), 0, H - 3);
+  const y1 = clamp(Math.ceil(chinY + fh * 0.01), y0 + 4, H - 1);
   const bw = x1 - x0, bh = y1 - y0;
   const id = ctx.getImageData(x0, y0, bw, bh);
   const d = id.data;
   const src = new Uint8ClampedArray(d);
-  const maxDy = fh * 0.017;
-  const maxDx = fw * 0.010;
+  const maxDy = fh * 0.036 * amp;
+  const maxDx = fw * 0.016 * amp;
+  const squeeze = 0.022 * amp;
   const span = Math.max(1, chinY - noseY);
   for (let yy = 0; yy < bh; yy++) {
     const gy = y0 + yy;
     const t = (gy - noseY) / span;
-    const vp = smooth(0.0, 0.55, t) * (1 - smooth(0.9, 1.14, t));
+    const vp = smooth(-0.25, 0.45, t) * (1 - smooth(0.86, 1.06, t));
     if (vp < 0.002) continue;
     for (let xx = 0; xx < bw; xx++) {
       const gx = x0 + xx;
       const nx = (gx - face.cx) / (fw * 0.5);
-      const hp = 1 - smooth(0.58, 1.02, Math.abs(nx));
+      const hp = 1 - smooth(0.56, 1.0, Math.abs(nx));
       if (hp < 0.002) continue;
       const m = maskData[gy * W + gx] / 255;
       if (m < 0.02) continue;
       const w = vp * hp * m * m;
       if (w < 0.004) continue;
-      const sy = gy + maxDy * w;
+      const sy = gy + maxDy * w + (gy - noseY) * squeeze * w;
       const sx = gx - maxDx * nx * w;
       const fx = sx - x0, fy = sy - y0;
       const ix = Math.floor(fx), iy = Math.floor(fy);
@@ -592,152 +1157,150 @@ function applyLiftWarp(ctx, W, H, face, rois, maskData) {
 function buildAfterCanvas() {
   const src = S.src;
   if (!src) return null;
-  const T = S.toggles;
-  const any = Object.values(T).some(Boolean);
-  if (!any) return src;
+  const A = strengthMap(S.toggles);
+  if (!A.any) return src;
 
   const W = src.width, H = src.height;
   const face = S.face, rois = S.rois, fw = face.w, fh = face.h;
   const mk = S.masks;
-  const simple = !mk || mk.simple;
   const out = mkCanvas(W, H, true);
-  const ctx = out.getContext('2d');
-
-  /* 1) 기본 톤 — 색은 그대로, 아주 옅은 채도만 */
-  ctx.filter = 'saturate(1.02)';
+  const ctx = out.getContext('2d', { willReadFrequently: true });
+  ctx.filter = 'saturate(1.03)';
   ctx.drawImage(src, 0, 0);
   ctx.filter = 'none';
 
-  const scratch = mkCanvas(W, H, true);
-  const softLayer = mkCanvas(W, H, true);
-  /* 블러·하이라이트용은 마스크 가장자리를 더 넓게 풀어 쓴다 (경계선 방지) */
-  const maskSoftC = blurCopy(mk.canvas, Math.max(4, fw * 0.022));
-
-  /* 2) 피부결은 건드리지 않는다 — 얼굴 경계가 드러나지 않도록 국소 완화만 사용 */
-  const rSmooth = Math.max(1.6, fw * 0.010);
-
-  /* 3) 부위별 집중 완화 — 블러는 한 번만, 강도는 부위별 마스크로 */
-  const roiMask = mkCanvas(W, H, true);
-  const rmx = roiMask.getContext('2d');
-  const addRoi = (r, strength) => {
-    if (!r || strength <= 0) return;
-    const cx = (r.x0 + r.x1) / 2, cy = (r.y0 + r.y1) / 2;
-    const rx = Math.max(8, (r.x1 - r.x0) * 0.78 + fw * 0.01);
-    const ry = Math.max(8, (r.y1 - r.y0) * 0.80 + fw * 0.01);
-    rmx.save();
-    rmx.translate(cx, cy);
-    rmx.scale(rx, ry);
-    const g = rmx.createRadialGradient(0, 0, 0, 0, 0, 1);
-    g.addColorStop(0, `rgba(255,255,255,${strength})`);
-    g.addColorStop(0.58, `rgba(255,255,255,${(strength * 0.86).toFixed(3)})`);
-    g.addColorStop(1, 'rgba(255,255,255,0)');
-    rmx.fillStyle = g;
-    rmx.beginPath();
-    rmx.arc(0, 0, 1, 0, Math.PI * 2);
-    rmx.fill();
-    rmx.restore();
-  };
-  if (T.botox) { addRoi(rois.forehead, 0.46); addRoi(rois.glabella, 0.34); }
-  if (T.eye) { addRoi(rois.crowL, 0.44); addRoi(rois.crowR, 0.44); }
-  if (T.lifting) {
-    addRoi(rois.cheekL, 0.16); addRoi(rois.cheekR, 0.16);
-    addRoi(rois.nasoL, 0.18); addRoi(rois.nasoR, 0.18);
-  }
-  rmx.globalCompositeOperation = 'destination-in';
-  rmx.drawImage(maskSoftC, 0, 0);
-  rmx.globalCompositeOperation = 'source-over';
-
-  const roiBlur = blurCopy(out, Math.max(1.2, fw * 0.009));
-  maskCompose(roiBlur, roiMask, softLayer);
-  ctx.drawImage(softLayer, 0, 0);
-
-  /* 4) 색 균일화 — 얼굴 경계가 드러나지 않도록 캔버스 전체에(바깥은 약하게) */
-  const refSmall = blurCopy(out, Math.max(2.0, fw * 0.018));
-  const refWide = blurCopy(out, Math.max(3.0, fw * 0.042));
-  const id = ctx.getImageData(0, 0, W, H);
-  const d = id.data;
-  const ref = refSmall.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, W, H).data;
-  const refW = refWide.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, W, H).data;
   const mask = mk.data;
-  const colorK = T.tone ? 0.60 : 0.34;
-  const spotK = T.tone ? 0.24 : 0.06;
+  const maskSoftC = blurCopy(mk.canvas, Math.max(4, fw * 0.024));
+  const scratch = mkCanvas(W, H, true);
+  const guards = buildGuards(W, H, face, rois);
 
-  const undereye = [];
-  if (T.eye) {
-    [rois.eyeL, rois.eyeR].forEach(r => {
-      if (!r) return;
-      undereye.push({
-        cx: (r.x0 + r.x1) / 2,
-        cy: (r.y0 + r.y1) / 2 + (r.y1 - r.y0) * 0.55,
-        rx: (r.x1 - r.x0) * 0.78,
-        ry: (r.y1 - r.y0) * 1.65
-      });
-    });
-  }
-  const targetLum = Math.min(228, (S.metrics ? S.metrics.cheekLum : 170) * 0.94);
+  const toneK = 0.30 + 0.55 * Math.max(A.skin, A.lift * 0.55, A.eye * 0.5, A.volume * 0.6);
+
+  /* (1) 저주파 보정 — 그늘·톤·홍조 */
+  const refS = blurCopy(out, Math.max(2.2, fw * 0.021));
+  const refW = blurCopy(out, Math.max(4.5, fw * 0.052));
+  const sd = refS.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, W, H).data;
+  const wd2 = refW.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, W, H).data;
+  const img = ctx.getImageData(0, 0, W, H);
+  const d = img.data;
+  const liftK = 0.008 + 0.016 * A.skin + 0.008 * A.lift + 0.010 * A.volume;
 
   for (let y = 0; y < H; y++) {
     for (let x = 0; x < W; x++) {
-      const mi = y * W + x;
-      const a = mask[mi] / 255;
-      const p = mi * 4;
-      let r = d[p], g = d[p + 1], b = d[p + 2];
-      const Y = 0.299 * r + 0.587 * g + 0.114 * b;
-      let cr = r - Y, cb = b - Y;
+      const i = y * W + x;
+      const m = mask[i] / 255;
+      if (m < 0.004) continue;
+      const p = i * 4;
+      const a = m * m * (1.6 - 0.6 * m);
+      let Y = 0.299 * d[p] + 0.587 * d[p + 1] + 0.114 * d[p + 2];
+      let cr = d[p] - Y, cb = d[p + 2] - Y;
 
-      /* 색(크로마)만 넓은 반경으로 균일화 — 모공·결은 그대로 남는다 */
-      const rYw = 0.299 * refW[p] + 0.587 * refW[p + 1] + 0.114 * refW[p + 2];
-      const crW = refW[p] - rYw, cbW = refW[p + 2] - rYw;
-      const kc = colorK * (0.22 + 0.78 * a);
-      cr += (crW - cr) * kc;
-      cb += (cbW - cb) * kc;
+      const Yw = 0.299 * wd2[p] + 0.587 * wd2[p + 1] + 0.114 * wd2[p + 2];
+      const crW = wd2[p] - Yw, cbW = wd2[p + 2] - Yw;
+      /* 색은 '주변에서 크게 벗어난 부분'만 되돌린다 — 입술·눈썹 색이 번지지 않게 */
+      const kc = (0.45 + 0.35 * toneK) * a;
+      const limC = 9 + 7 * toneK;
+      const dev = cr - crW;
+      if (dev > limC) cr -= (dev - limC) * kc;
+      else if (dev < -limC) cr -= (dev + limC) * kc;
+      const devB = cb - cbW;
+      if (devB > limC * 1.3) cb -= (devB - limC * 1.3) * kc;
+      else if (devB < -limC * 1.3) cb -= (devB + limC * 1.3) * kc;
+      if (cr > 0) cr -= cr * (0.04 + 0.12 * A.red + 0.03 * A.skin) * a;
 
-      if (a < 0.03) {
-        r = Y + cr; b = Y + cb;
-        g = (Y - 0.299 * r - 0.114 * b) / 0.587;
-        d[p] = r; d[p + 1] = g; d[p + 2] = b;
-        continue;
+      const Ys = 0.299 * sd[p] + 0.587 * sd[p + 1] + 0.114 * sd[p + 2];
+      const g = guards[i];
+      const dS = Ys - Y;
+      if (dS > 0) {
+        Y += Math.min(dS, 24) * (0.12 + 0.18 * toneK) * a * (0.45 + 0.55 * g);
+      } else {
+        Y += Math.max(dS, -18) * (0.10 + 0.16 * A.skin) * a;
       }
+      if (A.tex) Y += (Ys - Y) * 0.18 * A.tex * a;
 
-      /* 잡티: 좁은 반경에서 주변보다 어두운 부분만 살짝 들어올림 */
-      const rY = 0.299 * ref[p] + 0.587 * ref[p + 1] + 0.114 * ref[p + 2];
-      const dY = Y - rY;
-      const Y2 = dY < 0 ? Y - dY * spotK * a : Y;
-
-      r = Y2 + cr;
-      b = Y2 + cb;
-      g = (Y2 - 0.299 * r - 0.114 * b) / 0.587;
-
-      /* 눈밑 그늘 완화 — 볼 밝기에 가깝게 */
-      if (undereye.length) {
-        let uw = 0;
-        for (const e of undereye) {
-          const nx = (x - e.cx) / e.rx, ny = (y - e.cy) / e.ry;
-          const e2 = nx * nx + ny * ny;
-          if (e2 < 1) uw = Math.max(uw, (1 - e2) * (1 - e2));
-        }
-        if (uw > 0.01) {
-          const Y3 = 0.299 * r + 0.587 * g + 0.114 * b;
-          if (Y3 < targetLum) {
-            const add = (targetLum - Y3) * 0.38 * uw * a;
-            r += add; g += add; b += add;
-          }
-        }
-      }
+      if (Y < 246) Y += (250 - Y) * liftK * a;
+      const r = Y + cr, b = Y + cb;
+      const gg = (Y - 0.299 * r - 0.114 * b) / 0.587;
       d[p] = r > 255 ? 255 : r < 0 ? 0 : r;
-      d[p + 1] = g > 255 ? 255 : g < 0 ? 0 : g;
+      d[p + 1] = gg > 255 ? 255 : gg < 0 ? 0 : gg;
       d[p + 2] = b > 255 ? 255 : b < 0 ? 0 : b;
     }
   }
-  ctx.putImageData(id, 0, 0);
+  ctx.putImageData(img, 0, 0);
 
-  /* 5) 리프팅: 국소 워프(얼굴 안쪽만) + 윤곽 음영 */
-  if (T.lifting) {
-    applyLiftWarp(ctx, W, H, face, rois, mask);
+  if (DEBUG) {
+    const rr = rois.eyeL;
+    const cx0 = Math.round((rr.x0 + rr.x1) / 2);
+    const samples = [];
+    for (let dy = 0; dy < 60; dy += 8) {
+      const yy = Math.round(rr.y0 + dy);
+      samples.push((mk.under ? mk.under[yy * W + cx0] : -1) + '/' + mask[yy * W + cx0]);
+    }
+    window.__faUnder = { roi: rr, cx: cx0, samples };
+  }
+  /* (2) 눈밑 — 그늘·불룩·푸른기 */
+  if (A.eye > 0) {
+    const targetY = Math.min(240, (S.metrics.cheekLum * 1.03) + 8);
+    const img2 = ctx.getImageData(0, 0, W, H);
+    const d2 = img2.data;
+    [rois.eyeL, rois.eyeR].forEach((r, idx) => {
+      if (!r) return;
+      const cx = (r.x0 + r.x1) / 2;
+      const cy = r.y0 + (r.y1 - r.y0) * 0.55 + fh * 0.024;
+      const rx = fw * 0.163, ry = fh * 0.086;
+      const x0 = clamp(Math.floor(cx - rx), 0, W - 2), x1 = clamp(Math.ceil(cx + rx), 1, W - 1);
+      const y0 = clamp(Math.floor(cy - ry), 0, H - 2), y1 = clamp(Math.ceil(cy + ry * 1.15), 1, H - 1);
+      const strength = Math.min(1, A.eye * (0.58 + 0.34 * A.bag));
+      for (let y = y0; y <= y1; y++) {
+        const ny = (y - cy) / ry;
+        for (let x = x0; x <= x1; x++) {
+          const nx = (x - cx) / rx;
+          const e = nx * nx + ny * ny;
+          if (e >= 1) continue;
+          const i = y * W + x;
+          const m = mk.under ? mk.under[i] / 255 : mask[i] / 255;
+          if (m < 0.03) continue;
+          const w = (1 - e) * (1 - e) * strength * m;
+          const p = i * 4;
+          const Y = 0.299 * d2[p] + 0.587 * d2[p + 1] + 0.114 * d2[p + 2];
+          const add = Y < targetY ? (targetY - Y) * 1.0 * w : (targetY - Y) * 0.45 * w;
+          d2[p] += add; d2[p + 1] += add; d2[p + 2] += add;
+          if (d2[p + 2] > d2[p + 1]) d2[p + 2] -= (d2[p + 2] - d2[p + 1]) * 0.45 * w;
+          /* 붉은기까지 중화 */
+          if (d2[p] > d2[p + 1]) d2[p] -= (d2[p] - d2[p + 1]) * 0.22 * w;
+        }
+      }
+    });
+    ctx.putImageData(img2, 0, 0);
   }
 
-  /* 6) 리프팅 하이라이트 / 턱선 음영 */
-  if (T.lifting) {
+  /* (3) 주름 펴기 — 방향성 블러 + 국소 가중 */
+  if (A.wrinkle > 0) {
+    const bV = dirBlur(out, 1, 0.20, 1.6);
+    const bH = dirBlur(out, 0.20, 1, 1.6);
+    const wF = roiWeight(W, H, [{ r: rois.forehead, s: 1, kx: 1.05, ky: 1.0 }]);
+    const wG = roiWeight(W, H, [{ r: rois.glabella, s: 1, kx: 1.25, ky: 1.15 }]);
+    const wC = roiWeight(W, H, [
+      { r: rois.crowL, s: 0.85, kx: 1.5, ky: 1.5 },
+      { r: rois.crowR, s: 0.85, kx: 1.5, ky: 1.5 }
+    ]);
+    flattenLines(ctx, W, H, wF, bV, mask, 0.95 * A.wrinkle, 1.6);
+    flattenLines(ctx, W, H, wG, bH, mask, 0.85 * A.wrinkle, 1.6);
+    flattenLines(ctx, W, H, wC, blurCopy(out, Math.max(2, fw * 0.016)), mask, 0.7 * A.wrinkle, 1.4);
+  }
+  if (A.volume > 0 || A.lift > 0.4) {
+    const wN = roiWeight(W, H, [
+      { r: rois.nasoL, s: 0.9, kx: 1.25, ky: 1.55 },
+      { r: rois.nasoR, s: 0.9, kx: 1.25, ky: 1.55 }
+    ]);
+    flattenLines(ctx, W, H, wN, blurCopy(out, Math.max(2.5, fw * 0.02)), mask, Math.max(0.72 * A.volume, 0.42 * A.lift), 1.2);
+  }
+
+  /* (4) 리프팅 워프 */
+  if (A.lift > 0.05) applyLiftWarp(ctx, W, H, face, rois, mask, A.lift);
+
+  /* (5) 하이라이트 · 윤곽 음영 */
+  if (A.lift > 0.05 || A.volume > 0.05 || A.eye > 0.05) {
     const paint = (cx, cy, rx, ry, stops, comp, alpha) => {
       const layer = radialLayer(scratch, cx, cy, rx, ry, stops);
       const s = layer.getContext('2d');
@@ -750,47 +1313,109 @@ function buildAfterCanvas() {
       ctx.drawImage(layer, 0, 0);
       ctx.restore();
     };
+    const lightAmt = 0.30 + 0.28 * A.lift + 0.16 * A.volume + 0.14 * A.eye;
     [rois.cheekL, rois.cheekR].forEach(r => {
       if (!r) return;
-      const cx = (r.x0 + r.x1) / 2, cy = (r.y0 + r.y1) / 2 - fh * 0.02;
-      paint(cx, cy, (r.x1 - r.x0) * 1.5, (r.y1 - r.y0) * 1.6, [
-        [0, 'rgba(255,250,243,.75)'],
-        [0.55, 'rgba(255,248,240,.32)'],
+      const cx = (r.x0 + r.x1) / 2, cy = (r.y0 + r.y1) / 2 - fh * 0.028;
+      paint(cx, cy, (r.x1 - r.x0) * 1.6, (r.y1 - r.y0) * 1.7, [
+        [0, 'rgba(255,250,243,.82)'],
+        [0.55, 'rgba(255,248,240,.34)'],
         [1, 'rgba(255,246,238,0)']
-      ], 'soft-light', 0.40);
+      ], 'soft-light', lightAmt);
     });
-    /* 턱선 음영: 턱 윤곽 바로 아래에 얇게 */
+    /* 중안부·앞광대 볼륨 */
+    [rois.eyeL, rois.eyeR].forEach((r, i) => {
+      if (!r) return;
+      const out = i === 0 ? rois.anchor.outL : rois.anchor.outR;
+      const cx = (r.x0 + r.x1) / 2 + out * fw * 0.02;
+      const cy = r.y1 + fh * 0.085;
+      paint(cx, cy, fw * 0.085, fh * 0.055, [
+        [0, 'rgba(255,248,238,.55)'],
+        [1, 'rgba(255,248,238,0)']
+      ], 'soft-light', 0.22 * Math.max(A.lift, A.volume, A.eye));
+    });
+    /* 턱선 음영 */
     const shadow = mkCanvas(W, H, true);
     const sh = shadow.getContext('2d');
-    const a0 = rois.anchor;
-    const jl = rois.jawL, jr = rois.jawR;
+    const a0 = rois.anchor, jl = rois.jawL, jr = rois.jawR;
     sh.save();
-    sh.filter = `blur(${Math.max(3, fw * 0.028)}px)`;
+    sh.filter = `blur(${Math.max(3, fw * 0.03)}px)`;
     sh.strokeStyle = 'rgba(52,34,40,.5)';
-    sh.lineWidth = Math.max(2, fw * 0.038);
+    sh.lineWidth = Math.max(2, fw * 0.032);
     sh.lineCap = 'round';
     sh.beginPath();
     if (a0 && jl && jr) {
-      const yOff = fh * 0.012;
+      const yOff = fh * 0.014;
       sh.moveTo((jl.x0 + jl.x1) / 2, (jl.y0 + jl.y1) / 2 + yOff);
-      sh.quadraticCurveTo(a0.chin.x, a0.chinY + fh * 0.022, (jr.x0 + jr.x1) / 2, (jr.y0 + jr.y1) / 2 + yOff);
+      sh.quadraticCurveTo(a0.chin.x, a0.chinY + fh * 0.024, (jr.x0 + jr.x1) / 2, (jr.y0 + jr.y1) / 2 + yOff);
     }
     sh.stroke();
     sh.restore();
     ctx.save();
     ctx.globalCompositeOperation = 'multiply';
-    ctx.globalAlpha = 0.22;
+    ctx.globalAlpha = 0.16 + 0.12 * A.lift;
     ctx.drawImage(shadow, 0, 0);
     ctx.restore();
   }
 
-  if (DEBUG) {
-    window.__faDebug.render = {
-      W, H, faceW: Math.round(fw), simple, colorK, spotK,
-      smoothRadius: +rSmooth.toFixed(2)
-    };
+  /* (5b) 결 복원 — 과하게 매끈해진 곳에 원본의 미세 결을 되살린다 */
+  if (A.skin > 0.25 || A.tex > 0.25 || A.eye > 0.2) {
+    const fine = blurCopy(src, Math.max(1.1, fw * 0.0075));
+    const fd2 = fine.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, W, H).data;
+    const sd2 = src.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, W, H).data;
+    const img3 = ctx.getImageData(0, 0, W, H);
+    const d3 = img3.data;
+    const k = 0.40 + 0.22 * Math.max(A.skin, A.tex);
+    for (let i = 0, p = 0; i < W * H; i++, p += 4) {
+      const m = mask[i] / 255;
+      if (m < 0.03) continue;
+      for (let c = 0; c < 3; c++) {
+        const detail = sd2[p + c] - fd2[p + c];
+        d3[p + c] += detail * k * m;
+      }
+    }
+    ctx.putImageData(img3, 0, 0);
   }
-  return out;
+
+  /* (6) 광채 (블룸) */
+  if (toneK > 0.3) {
+    const bloom = blurCopy(out, Math.max(4, fw * 0.038));
+    const bctx = bloom.getContext('2d');
+    const bImg = bctx.getImageData(0, 0, W, H);
+    const bd = bImg.data;
+    for (let i = 0, p = 0; i < W * H; i++, p += 4) {
+      const Y = 0.299 * bd[p] + 0.587 * bd[p + 1] + 0.114 * bd[p + 2];
+      const k = clamp((Y - 150) / 100, 0, 1) * 0.9;
+      bd[p] *= k; bd[p + 1] *= k; bd[p + 2] *= k;
+      bd[p + 3] = clamp(Y - 140, 0, 115) * 2.1;
+    }
+    bctx.putImageData(bImg, 0, 0);
+    const soft = maskCompose(bloom, maskSoftC);
+    ctx.save();
+    ctx.globalCompositeOperation = 'screen';
+    ctx.globalAlpha = 0.16 + 0.14 * A.skin;
+    ctx.drawImage(soft, 0, 0);
+    ctx.restore();
+  }
+
+  const satC = mkCanvas(W, H, true);
+  const sctx = satC.getContext('2d');
+  sctx.filter = 'saturate(1.08) contrast(1.01)';
+  sctx.drawImage(out, 0, 0);
+  sctx.filter = 'none';
+  const satMasked = maskCompose(satC, blurCopy(mk.canvas, Math.max(2, fw * 0.012)));
+  const fin = mkCanvas(W, H, true);
+  const fctx = fin.getContext('2d');
+  fctx.drawImage(src, 0, 0);
+  fctx.drawImage(satMasked, 0, 0);
+  if (mk.feat) fctx.drawImage(maskCompose(src, mk.feat), 0, 0);
+
+  if (DEBUG) {
+    window.__faDebug = window.__faDebug || {};
+    window.__faDebug.strength = A;
+    window.__faAfter = fin; window.__faSrc = src;
+  }
+  return fin;
 }
 
 function afterCanvas() {
@@ -800,14 +1425,13 @@ function afterCanvas() {
   S.afterKey = key;
   S.afterCache = buildAfterCanvas();
   if (DEBUG) {
-    window.__faDebug.render = Object.assign(window.__faDebug.render || {}, {
-      buildMs: Math.round(performance.now() - t0)
-    });
+    window.__faDebug = window.__faDebug || {};
+    window.__faDebug.buildMs = Math.round(performance.now() - t0);
   }
   return S.afterCache;
 }
 
-/* ── 8. 미리보기 ── */
+/* ── 7. 미리보기 ── */
 function faceCrop(srcCanvas, face, aspect) {
   const W = srcCanvas.width, H = srcCanvas.height;
   let ch = face.h * 1.42;
@@ -839,27 +1463,63 @@ function drawPreview() {
   bctx.clearRect(0, 0, cw, chh);
   bctx.drawImage(S.src, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, cw, chh);
 
-  if (DEBUG) {
-    const k = cw / crop.sw;
-    bctx.save();
-    bctx.lineWidth = 1.6;
-    bctx.font = '600 11px sans-serif';
-    Object.entries(S.rois).forEach(([name, r]) => {
-      if (!r || typeof r.x0 !== 'number') return;
-      bctx.strokeStyle = 'rgba(255,40,60,.9)';
-      bctx.strokeRect((r.x0 - crop.sx) * k, (r.y0 - crop.sy) * k, (r.x1 - r.x0) * k, (r.y1 - r.y0) * k);
-      bctx.fillStyle = 'rgba(255,40,60,.9)';
-      bctx.fillText(name, (r.x0 - crop.sx) * k + 2, (r.y0 - crop.sy) * k + 11);
-    });
-    bctx.restore();
-  }
-
   const actx = els.cvAfter.getContext('2d');
   actx.imageSmoothingQuality = 'high';
   actx.clearRect(0, 0, cw, chh);
   actx.drawImage(afterCanvas(), crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, cw, chh);
 
   applyClip();
+  drawZooms();
+}
+
+function zoomBox(key) {
+  const f = S.face, r = S.rois;
+  if (key === 'eye') {
+    const a = r.eyeL, b = r.eyeR;
+    const x0 = Math.min(a.x0, b.x0) - f.w * 0.06, x1 = Math.max(a.x1, b.x1) + f.w * 0.06;
+    const y0 = a.y0 - f.h * 0.075, y1 = a.y1 + f.h * 0.075;
+    return { x0, x1, y0, y1 };
+  }
+  if (key === 'fore') {
+    return {
+      x0: r.forehead.x0 - f.w * 0.04, x1: r.forehead.x1 + f.w * 0.04,
+      y0: r.forehead.y0 - f.h * 0.08, y1: r.glabella.y1 + f.h * 0.03
+    };
+  }
+  return {
+    x0: r.nasoL.x0 - f.w * 0.10, x1: r.jawR.x1 + f.w * 0.03,
+    y0: r.nasoL.y0 - f.h * 0.02, y1: r.anchor.chinY + f.h * 0.06
+  };
+}
+
+function drawZooms() {
+  if (!S.src) return;
+  const after = afterCanvas();
+  const boxes = { eye: zoomBox('eye'), fore: zoomBox('fore'), jaw: zoomBox('jaw') };
+  const cwW = 360, cwH = 240;
+  ['eye', 'fore', 'jaw'].forEach(k => {
+    const cv = els['zz_' + k];
+    if (!cv) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const cw = cwW * 2, ch = cwH;
+    if (cv.width !== Math.round(cw * dpr) || cv.height !== Math.round(ch * dpr)) {
+      cv.width = Math.round(cw * dpr); cv.height = Math.round(ch * dpr);
+    }
+    const x = cv.getContext('2d');
+    x.setTransform(dpr, 0, 0, dpr, 0, 0);
+    x.clearRect(0, 0, cw, ch);
+    const b = boxes[k];
+    let bw = b.x1 - b.x0, bh = b.y1 - b.y0;
+    const targetAspect = cwW / cwH;
+    if (bw / bh < targetAspect) { const nw = bh * targetAspect; b.x0 -= (nw - bw) / 2; bw = nw; }
+    else { const nh = bw / targetAspect; b.y0 -= (nh - bh) / 2; bh = nh; }
+    const sx = clamp(b.x0, 0, S.src.width - bw), sy = clamp(b.y0, 0, S.src.height - bh);
+    x.imageSmoothingQuality = 'high';
+    x.drawImage(S.src, sx, sy, bw, bh, 0, 0, cwW, cwH);
+    x.drawImage(after, sx, sy, bw, bh, cwW, 0, cwW, cwH);
+    x.fillStyle = 'rgba(24,20,22,.55)';
+    x.fillRect(cwW - 1.5, 0, 3, cwH);
+  });
 }
 
 function applyClip() {
@@ -876,7 +1536,6 @@ function applyClip() {
     : v <= 2 ? '원본 사진 · 탭하면 시술 후' : '비포 · 애프터';
   els.viewChip.classList.add('show');
 }
-
 function animateClip(to) {
   const from = S.clip;
   if (Math.abs(to - from) < 1) { applyClip(); return; }
@@ -891,88 +1550,244 @@ function animateClip(to) {
   requestAnimationFrame(step);
 }
 
-/* ── 9. 결과 렌더 ── */
-function notesFor(key, score) {
-  const T = {
-    forehead: [
-      [80, '이마·미간의 주름 대비가 적고 결이 고른 편이에요.'],
-      [65, '표정 지을 때 이마·미간에 주름이 남는 편이에요.'],
-      [50, '이마 가로 주름과 미간 결이 눈에 띄기 시작했어요.'],
-      [0, '이마·미간 주름이 깊게 자리 잡은 편이에요.']
+/* ── 8. 진단 텍스트 ── */
+const GRADE = (s) => s >= 88 ? ['A+', '양호'] : s >= 78 ? ['A', '양호'] : s >= 68 ? ['B+', '경도'] : s >= 58 ? ['B', '경도'] : s >= 46 ? ['C+', '중등도'] : s >= 34 ? ['C', '중등도'] : ['D', '뚜렷'];
+
+const AREA_TEXT = {
+  eye: {
+    lead: '눈밑은 그늘의 원인을 먼저 갈라야 답이 나옵니다. 색소·혈관·구조(꺼짐) 중 무엇인지에 따라 시술이 완전히 달라집니다.',
+    g: [
+      [80, '눈밑 그늘이 거의 없고 눈물고랑도 얕습니다. 여기는 시술보다 자외선 차단과 수면이 남는 장사입니다.'],
+      [64, '아랫눈꺼풀 아래로 옅은 그늘이 앉았습니다. 색소형이면 토닝, 꺼짐이면 볼륨, 지방 돌출이면 재배치 — 상담에서 눈밑 피부를 옆으로 당겨보는 검사부터 하세요.'],
+      [48, '눈물고랑을 따라 그늘이 길게 내려옵니다. 이 모양은 토닝으로 잘 안 바뀌고, 꺼진 자리를 받쳐야 합니다(필러·재배치). 리쥬란은 “결”만 좋아지고 꺼짐은 남습니다.'],
+      [0, '눈밑 그늘이 짙게 앉아 피곤해 보이는 상태입니다. 불룩함(지방)이 원인이면 재배치, 꺼짐이면 필러·볼륨, 색소·혈관이면 토닝·결 — 원인을 갈라야 같은 돈으로 결과가 남습니다.']
     ],
-    eye: [
-      [80, '눈밑 그늘과 눈가 잔주름이 적어 맑은 편이에요.'],
-      [65, '눈밑에 옅은 그늘이 있고 눈가 결이 조금 보여요.'],
-      [50, '눈밑 그늘과 눈가 잔주름이 눈에 띄는 편이에요.'],
-      [0, '눈밑 그늘·잔주름이 또렷해 피곤해 보일 수 있어요.']
-    ],
-    cheek: [
-      [80, '팔자 그늘과 볼 결이 매끈한 편이에요.'],
-      [65, '팔자 부근에 옅은 그늘이 생기기 시작했어요.'],
-      [50, '팔자 그늘과 볼 결이 눈에 띄어요.'],
-      [0, '팔자 그늘이 깊고 볼 결이 거칠게 보여요.']
-    ],
-    jaw: [
-      [80, '턱선 윤곽이 또렷하고 아랫얼굴이 슬림한 편이에요.'],
-      [65, '턱선이 부드러워지고 있어요.'],
-      [50, '턱선 윤곽이 흐려지고 아랫볼이 처지는 편이에요.'],
-      [0, '턱선이 무너지고 아랫볼 처짐이 뚜렷해요.']
+    sub: (m, s) => [
+      { label: '다크서클', state: m.darkDepth > 0.18 ? '뚜렷' : m.darkDepth > 0.11 ? '있음' : '옅음', note: '눈밑 가장 어두운 띠 / 볼 밝기' },
+      { label: '눈밑 불룩(지방)', state: m.bag > 12 ? '뚜렷' : m.bag > 8 ? '약간' : '적음', note: '눈밑 경계의 밝기 낙차' },
+      { label: '눈물고랑 꺼짐', state: m.trough > 0.12 ? '깊음' : m.trough > 0.06 ? '있음' : '얕음', note: '고랑 밝기 저하' }
     ]
-  }[key];
-  for (const [th, text] of T) if (score >= th) return text;
-  return T[T.length - 1][1];
-}
-const toneOf = (s) => s >= 78 ? 'good' : s >= 58 ? 'warn' : 'low';
+  },
+  wrinkle: {
+    lead: '표정 주름은 근육이 만드는 것과 피부가 접히는 것이 섞여 있습니다. 근육성은 보톡스, 피부 접힘은 레티노이드·레이저가 맞습니다.',
+    g: [
+      [80, '무표정에서도 주름 대비가 거의 없습니다. 보톡스는 지금 단계에선 예방 목적이고, 굳이 안 해도 됩니다.'],
+      [64, '표정 지을 때 이마·미간에 선이 남습니다. 근육성 초기라 보톡스 반응이 가장 좋은 구간입니다. 눈가 잔주름은 보톡스보다 레티놀·리쥬란 쪽이 자연스럽습니다.'],
+      [48, '이마·미간 주름 대비가 뚜렷해졌습니다. 보톡스로 30~40%는 바로 펴지지만, 오래 접힌 선은 레티노이드 12주 이상을 같이 가야 합니다.'],
+      [0, '주름이 깊게 고정됐습니다. 보톡스만으로는 다 펴지지 않아 필러·프락셀 병행을 상담하게 됩니다. 3개월 이내 재시술은 내성 위험이라 피해야 합니다.']
+    ],
+    sub: (m) => [
+      { label: '이마 가로주름', state: m.fore > 11 ? '깊음' : m.fore > 7 ? '있음' : '옅음', note: '가로 방향 주름 대비' },
+      { label: '미간(내천자)', state: m.glab > 7 ? '있음' : m.glab > 4.5 ? '약간' : '옅음', note: '세로 주름 대비' },
+      { label: '눈가 잔주름', state: m.crow > 16 ? '뚜렷' : m.crow > 11 ? '약간' : '적음', note: '눈꼬리 결' }
+    ]
+  },
+  cheek: {
+    lead: '팔자 그늘은 “볼륨이 빠져서 파인 골”과 “처져서 접힌 선” 두 가지입니다. 전자는 채우고, 후자는 당겨야 합니다.',
+    g: [
+      [80, '팔자 그늘과 볼 결이 매끈합니다. 여기에 필러를 넣으면 오히려 입가가 두툼해 보일 수 있습니다.'],
+      [64, '팔자 라인이 옅게 시작됐습니다. 볼륨이 아직 남아 있으면 리프팅, 꺼짐이 같이 보이면 볼륨이 먼저입니다.'],
+      [48, '팔자 골이 파이고 옆볼이 어두워졌습니다. 중안부 볼륨이 빠진 신호라 필러·쥬베룩이 반응합니다. 다만 처짐이 원인이면 필러는 한계입니다.'],
+      [0, '팔자 골과 볼 꺼짐이 뚜렷합니다. 이 경우 필러만 넣으면 입가만 볼록해지기 쉬워, 리프팅으로 위치를 올린 뒤 볼륨을 보태는 순서가 맞습니다.']
+    ],
+    sub: (m) => [
+      { label: '팔자 그늘', state: m.fold > 12 ? '깊음' : m.fold > 8 ? '있음' : '옅음', note: '코옆–입가 음영' },
+      { label: '볼 꺼짐', state: m.hollow > 0.085 ? '뚜렷' : m.hollow > 0.04 ? '약간' : '적음', note: '같은 쪽 볼 대비 옆볼' },
+      { label: '볼 결', state: m.tex > 15 ? '거침' : m.tex > 11 ? '보통' : '고름', note: '피부결 대비' }
+    ]
+  },
+  jaw: {
+    lead: '하관은 지방(턱밑)과 피부 처짐, 두 가지가 겹칩니다. 잡히는 게 지방이면 태우는 쪽, 늘어진 게 문제면 조이는 쪽입니다.',
+    g: [
+      [80, '턱선 윤곽이 살아 있고 턱밑 그늘도 적습니다. 리프팅은 지금 단계에선 유지관리 목적입니다.'],
+      [64, '턱선이 조금 부드러워졌습니다. 이 시기엔 3~6개월 간격 슈링크·인모드가 가성비가 좋습니다.'],
+      [48, '아랫볼이 내려앉고 턱밑에 그늘이 생겼습니다. 지방이 잡히면 인모드 FX, 피부가 늘어졌으면 울쎄라·실리프팅이 맞습니다.'],
+      [0, '하관 처짐이 뚜렷합니다. 실리프팅은 즉시 효과가 크지만 6개월~1년이면 되돌아오고, 13줄 이상은 후회·붓기 비율이 올라갑니다. 지방이 두툼하면 융해·재배치 쪽을 먼저 상담하세요.']
+    ],
+    sub: (m) => [
+      { label: '턱선 윤곽', state: m.jawSharp < 5 ? '흐림' : m.jawSharp < 8 ? '보통' : '뚜렷', note: '턱선 경계 대비' },
+      { label: '아랫볼 처짐', state: m.jowl > 1.02 ? '뚜렷' : m.jowl > 0.98 ? '약간' : '적음', note: '턱 폭 / 볼 폭 비' },
+      { label: '이중턱 그늘', state: m.submental > 0.20 ? '뚜렷' : m.submental > 0.13 ? '있음' : '적음', note: '턱밑 밝기 저하' }
+    ]
+  },
+  pore: {
+    lead: '모공은 “없애는” 시술이 없습니다. 결을 세우고 피지를 줄이는 방향이고, 3회 이상 쌓아야 눈에 보입니다.',
+    g: [
+      [80, '모공과 결이 정돈돼 있습니다. 여기에 비싼 니들RF를 얹는 건 과잉입니다.'],
+      [64, '코·볼 모공이 눈에 띄기 시작했습니다. 스킨보톡스·피코 정도로도 충분한 구간입니다.'],
+      [48, '모공과 결이 거칠고 피지가 도드라집니다. 포텐자·피코프락셀 3회 이상이 기본이고, 홈케어로는 나이아신아마이드·저농도 레티노이드가 맞습니다.'],
+      [0, '모공·흉터가 뚜렷합니다. 흉터는 레이저·서브시전 영역이라 화장품으로는 거의 안 바뀝니다. 최소 3회, 흉터 깊이에 따라 5회 이상을 각오해야 합니다.']
+    ],
+    sub: (m) => [
+      { label: '모공', state: m.pore > 17 ? '넓음' : m.pore > 13 ? '보통' : '좁음', note: '코·볼 모공 대비' },
+      { label: '피부결', state: m.tex > 15 ? '거침' : m.tex > 11 ? '보통' : '고름', note: '결 거칠기' },
+      { label: '피지·광', state: m.dull < 0.24 ? '맑음' : '있음', note: '번들거림·칙칙함' }
+    ]
+  },
+  tone: {
+    lead: '색소는 종류가 다릅니다. 기미·잡티는 토닝, 붉은 자국은 혈관 레이저, 칙칙함은 톤 관리 — 섞여 있으면 순서를 나눠야 합니다.',
+    g: [
+      [80, '톤이 고르고 잡티가 적습니다. 피코토닝을 10회씩 받을 이유가 없는 상태입니다. 자외선 차단이 가장 남는 투자입니다.'],
+      [64, '볼·이마에 옅은 불균일이 있습니다. 비타민C·나이아신아마이드로 3개월 관리하고, 남으면 피코토닝 5회가 맞습니다.'],
+      [48, '잡티와 칙칙함이 같이 있습니다. 피코토닝 5회 이상이 기본이고, 홈케어로는 비타민C(아침)+나이아신아마이드가 조합입니다. 1회 체험으로는 변화를 못 느낍니다.'],
+      [0, '색소 불균일이 넓게 퍼져 있습니다. 기미가 섞여 있으면 강한 레이저가 오히려 악화시킬 수 있어, 낮은 강도로 여러 번 나누는 설계가 안전합니다. 상담에서 기미 여부를 먼저 확인하세요.']
+    ],
+    sub: (m) => [
+      { label: '잡티·불균일', state: m.mottle > 0.095 ? '뚜렷' : m.mottle > 0.055 ? '있음' : '옅음', note: '색 편차 폭(p85−p15)' },
+      { label: '칙칙함', state: m.dull > 0.32 ? '있음' : m.dull > 0.25 ? '약간' : '맑음', note: '볼 평균 밝기' },
+      { label: '노란 기', state: m.yellow > 0.34 ? '높음' : '보통', note: '멜라닌·톤 지수' }
+    ]
+  },
+  redness: {
+    lead: '홍조는 색소와 다릅니다. 피코토닝으로는 잘 안 빠지고, 혈관을 겨냥하는 레이저나 장벽 회복이 먼저입니다.',
+    g: [
+      [80, '붉은기가 적고 톤이 안정적입니다. 장벽 관리는 지금 루틴만 유지하면 됩니다.'],
+      [64, '볼에 옅은 붉은기가 있습니다. 세안·온도 변화에 따라 달라진다면 혈관성일 가능성이 큽니다.'],
+      [48, '볼·코 주변 붉은기가 뚜렷합니다. 이건 피코토닝 영역이 아니라 혈관 레이저(577nm 계열)나 장벽 회복이 먼저입니다. 시술보다 보습·자외선 차단이 급합니다.'],
+      [0, '홍조와 불균일이 심합니다. 피부장벽이 무너진 상태일 수 있어, 강한 레이저부터 시작하면 악화될 수 있습니다. 진정·보습 4주 후 시술 여부를 정하는 게 안전합니다.']
+    ],
+    sub: (m) => [
+      { label: '붉은기', state: m.red > 0.335 ? '뚜렷' : m.red > 0.285 ? '있음' : '옅음', note: '볼 (R−G)/L 비' },
+      { label: '불균일', state: m.redVar > 0.075 ? '심함' : m.redVar > 0.045 ? '보통' : '고름', note: '붉은기 편차' },
+      { label: '민감·장벽', state: '사진 판정 불가', note: '따가움·당김 병력으로 확인' }
+    ]
+  }
+};
 
-function renderRegions(scores) {
-  els.regions.innerHTML = '';
-  Object.keys(REGION_INFO).forEach(key => {
-    const info = REGION_INFO[key];
-    const score = Math.round(scores[key]);
-    const li = document.createElement('li');
-    li.className = 'region-item';
-    li.innerHTML = `
-      <div class="region">
-        <div class="region-name">${info.name}<small>${info.sub}</small></div>
-        <div class="region-bar"><i data-tone="${toneOf(score)}"></i></div>
-        <div class="region-score">${score}<small>/100</small></div>
-      </div>
-      <p class="region-find">${notesFor(key, score)}</p>`;
-    els.regions.appendChild(li);
-    requestAnimationFrame(() => { li.querySelector('i').style.width = score + '%'; });
-  });
+function areaFinding(key, score) {
+  const T = AREA_TEXT[key];
+  for (const [th, text] of T.g) if (score >= th) return text;
+  return T.g[T.g.length - 1][1];
 }
 
-function fmtMan(v) {
-  return v.toLocaleString('ko-KR');
-}
-
-function updateDashboard() {
-  const base = ageFrom(overall(S.scores));
-  S.baseAge = base;
+/* 원장 종합 소견 */
+function buildChart() {
+  const rows = AREAS.map(a => ({ ...a, score: Math.round(S.scores[a.key]) }));
+  const rank = [...rows].sort((a, b) => a.score - b.score);
+  const worst = rank[0], second = rank[1];
+  const best = rank[rank.length - 1];
+  const m = S.metrics;
   const sel = TREATMENTS.filter(t => S.toggles[t.key]);
-  const total = sel.reduce((a, t) => a + t.price, 0);
-  const drop = sel.reduce((a, t) => a + t.delta, 0);
-  const care = Math.max(19, base - drop);
+  const paras = [];
+
+  paras.push(`차트부터 보시죠. 사진에서 계산한 7개 항목 중 <b>가장 낮은 곳은 ${worst.name}(${worst.score}점)</b>, 그다음이 ${second.name}(${second.score}점)입니다. 반대로 ${best.name}은 ${best.score}점으로 ${best.score >= 80 ? '지금 상태가 좋습니다' : '이 중에서는 가장 낫습니다'}. 순서는 이렇게 잡으면 됩니다 — <b>${worst.name} → ${second.name}</b>.`);
+
+  const structural = [];
+  if (rows.find(r => r.key === 'eye').score < 58) structural.push('눈밑 꺼짐');
+  if (rows.find(r => r.key === 'jaw').score < 58) structural.push('하관 처짐');
+  if (rows.find(r => r.key === 'cheek').score < 55) structural.push('중안부 볼륨');
+  if (structural.length) {
+    paras.push(`한 가지 분명히 말씀드리면, <b>${structural.join('·')}</b>은 표피 시술로 바뀌는 항목이 아닙니다. 토닝을 백 번 받아도 꺼진 자리는 안 채워지고, 처진 살은 안 올라갑니다. 여기는 리프팅·볼륨·재배치처럼 <b>구조를 건드리는 쪽</b>으로 가야 하고, 피부결·색소는 그다음에 얹는 겁니다. 순서를 바꾸면 같은 돈으로 절반의 결과만 얻습니다.`);
+  } else {
+    paras.push(`구조적으로 크게 무너진 부위는 없습니다. 이럴 때는 비싼 리프팅보다 <b>톤·결 정리와 표정 주름</b>이 체감이 큽니다. 지금 단계에서 울쎄라·실리프팅을 권하는 곳이 있으면, 그건 님 상태가 아니라 원장님 매출 사정일 가능성을 의심해 보세요.`);
+  }
+
+  /* 과잉진료 차단 */
+  const high = rows.filter(r => r.score >= 76).sort((a, b) => b.score - a.score);
+  if (high.length) {
+    const h = high[0];
+    const map = {
+      eye: ['리쥬란·눈밑 필러', '눈밑 그늘이 이미 옅어 넣을 자리가 애매합니다'],
+      wrinkle: ['보톡스 정기 시술', '주름 대비가 적어 펼 것이 없습니다'],
+      cheek: ['팔자 필러·쥬베룩', '골이 깊지 않아 넣으면 입가만 볼록해집니다'],
+      jaw: ['울쎄라·실리프팅', '내려앉은 게 없어 당길 것이 없습니다'],
+      pore: ['포텐자·피코프락셀 패키지', '모공이 이미 정돈돼 3회 패키지는 과합니다'],
+      tone: ['피코토닝 10회 패키지', '톤이 고른 편이라 10회까지 갈 이유가 없습니다'],
+      redness: ['혈관 레이저 패키지', '붉은기가 적어 반복할 근거가 약합니다']
+    }[h.key];
+    paras.push(`병원에서 패키지로 권하기 쉬운 것 중 하나가 <b>${map[0]}</b>인데, 지금 ${h.name}이 ${h.score}점이라 ${map[1]}. <b>굳이 안 하셔도 됩니다.</b> 그 예산은 ${worst.name}에 쓰는 게 남는 장사입니다.`);
+  } else {
+    paras.push(`다만 <b>한 번에 3개 이상</b>을 하지는 마세요. 부기가 겹치면 무엇이 효과였는지 판정이 안 되고, 다음에 무엇을 줄일지도 알 수 없게 됩니다. 우선순위 두 개만 하고 3개월 뒤 같은 조명·각도로 다시 찍어 비교하는 게 합리적입니다.`);
+  }
+
+  /* 시너지 */
+  if (sel.length >= 2) {
+    paras.push(`지금 고르신 조합은 <b>${sel.length}개 · ${fmt(totalPrice())}만 원</b>입니다. 같은 날 묶어도 되는 건 보톡스+필러, 피코토닝+스킨보톡스처럼 <b>작용층이 다른 조합</b>입니다. 반대로 울쎄라 직후 필러, 같은 날 필러+프락셀처럼 <b>부기가 겹치는 조합</b>은 결과 판정이 안 되니 2~4주 띄우세요.`);
+  } else {
+    paras.push(`조합을 고르실 때 기준은 “같은 층을 두 번 건드리지 않는 것”입니다. 보톡스(근육)·필러(볼륨)·리프팅(근막)·토닝(색소)은 층이 달라 같은 날 가능하고, 리프팅끼리·레이저끼리 겹치면 붓기와 자극이 두 배가 됩니다.`);
+  }
+
+  paras.push(`기대치는 솔직하게 말씀드립니다. 지금 상태에서 우선순위 두 개를 제대로 하면 <b>외관 나이 −4~−7세</b> 정도가 현실적입니다. 사진 시뮬레이션은 그 변화를 과장해서 보여주는 도구이지, 결과 보장이 아닙니다. 그리고 어떤 시술을 하든 <b>자외선 차단을 안 하면 3개월 안에 되돌아갑니다</b> — 이건 협박이 아니라 색소 시술의 실제 재발률입니다.`);
+
+  const rx = [
+    { n: '01', t: `1순위 · ${worst.name}`, d: `${worst.score}점. ${shortRx(worst.key)}` },
+    { n: '02', t: `2순위 · ${second.name}`, d: `${second.score}점. ${shortRx(second.key)}` },
+    { n: '03', t: '지금은 보류', d: `${best.name} ${best.score}점 — 패키지 권유가 오면 “지금 필요하냐”고 한 번 물어보세요.` }
+  ];
+  return { paras, rx, worst, second, best, rows };
+}
+function shortRx(key) {
+  return {
+    eye: '꺼짐이면 필러, 돌출이면 재배치, 결만 문제면 리쥬란.',
+    wrinkle: '근육성이면 보톡스 3부위, 접힌 선이면 레티노이드 병행.',
+    cheek: '볼륨이 빠진 골이면 필러·쥬베룩, 처진 선이면 리프팅.',
+    jaw: '지방이면 인모드 FX, 처짐이면 울쎄라·실리프팅.',
+    pore: '포텐자·피코 3회 이상 + 나이아신아마이드 홈케어.',
+    tone: '피코토닝 5회 이상 + 비타민C 아침 루틴.',
+    redness: '혈관 레이저 또는 장벽 회복이 먼저. 토닝 아님.'
+  }[key] || '';
+}
+
+/* ── 9. 가격 계산 ── */
+function pickOf(t) {
+  const id = S.picks[t.key];
+  return t.opts.find(o => o.id === id) || t.opts[0];
+}
+function totalPrice() {
+  return TREATMENTS.filter(t => S.toggles[t.key]).reduce((a, t) => a + pickOf(t).p1, 0);
+}
+function totalPkg() {
+  return TREATMENTS.filter(t => S.toggles[t.key]).reduce((a, t) => a + pickOf(t).pk, 0);
+}
+const GAIN = 0.75;
+function careAge() {
+  const s = { ...S.scores };
+  TREATMENTS.forEach(t => {
+    if (!S.toggles[t.key]) return;
+    Object.entries(t.eff).forEach(([k, v]) => { s[k] = Math.min(96, s[k] + v * GAIN); });
+  });
+  return ageFrom(overall(s));
+}
+function planTotal(plan) {
+  return Object.entries(plan.pick).reduce((a, [k, id]) => {
+    const t = TX[k];
+    const o = t.opts.find(x => x.id === id) || t.opts[0];
+    return a + o.p1;
+  }, 0);
+}
+
+/* ── 10. 렌더 ── */
+function renderDashboard() {
+  const base = S.baseAge;
+  const sel = TREATMENTS.filter(t => S.toggles[t.key]);
+  const care = sel.length ? careAge() : base;
+  const drop = base - care;
 
   els.ageNow.textContent = base;
   els.ageCare.textContent = care;
   els.ageCareDelta.textContent = drop > 0 ? `-${drop}세` : '변화 없음';
-  els.ageCareDelta.classList.toggle('is-zero', drop === 0);
-  els.totalPrice.textContent = fmtMan(total);
+  els.ageCareDelta.classList.toggle('is-zero', drop <= 0);
+  els.totalPrice.textContent = fmt(totalPrice());
+  els.totalPkg.textContent = sel.length ? `권장 코스 기준 ${fmt(totalPkg())}만 원` : '권장 코스 기준 0만 원';
   els.totalCount.textContent = sel.length
-    ? `${sel.length}개 시술 선택 · ${sel.map(t => t.name.split(' ')[0]).join(' · ')}`
-    : '아래에서 시술을 눌러 견적을 만들어 보세요';
+    ? `${sel.length}개 선택 · ${sel.map(t => t.short).join(' · ')}`
+    : '아직 시술을 고르지 않았습니다 — 아래 홈케어 대안도 함께 보세요';
+  els.dashCount.textContent = String(sel.length);
+
+  const maxDown = sel.reduce((a, t) => Math.max(a, t.downDays), 0);
+  els.dashDown.textContent = sel.length ? (maxDown === 0 ? '당일 복귀' : `최대 ${maxDown}일`) : '–';
+  const minKeep = sel.length ? sel.reduce((a, t) => Math.min(a, t.keepM), 999) : 0;
+  els.dashKeep.textContent = sel.length ? (minKeep >= 12 ? `${Math.round(minKeep / 12)}년` : `${minKeep}개월`) : '–';
 
   els.careChips.innerHTML = sel.length
-    ? sel.map(t => `<span>${t.icon} ${t.name}</span>`).join('')
-    : '<span class="empty">아직 선택한 시술이 없습니다</span>';
+    ? sel.map(t => `<span>${t.icon} ${t.short}</span>`).join('')
+    : '<span class="empty">선택 없음 · 시술 없이도 홈케어 섹션에서 대안을 볼 수 있습니다</span>';
 
-  document.querySelectorAll('.treat').forEach(btn => {
-    const on = !!S.toggles[btn.dataset.key];
-    btn.setAttribute('aria-pressed', String(on));
+  document.querySelectorAll('.tx').forEach(el => {
+    const on = !!S.toggles[el.dataset.key];
+    el.setAttribute('aria-checked', String(on));
+    el.classList.toggle('is-on', on);
   });
-
   renderActualAge();
 }
 
@@ -982,175 +1797,396 @@ function renderActualAge() {
   const diff = S.baseAge - S.actualAge;
   el.hidden = false;
   el.classList.toggle('up', diff > 0);
-  if (diff <= -2) el.textContent = `실제 나이 ${S.actualAge}세보다 ${-diff}세 어려 보이는 얼굴이에요.`;
-  else if (diff >= 2) el.textContent = `실제 나이 ${S.actualAge}세보다 ${diff}세 성숙해 보여요.`;
-  else el.textContent = `실제 나이 ${S.actualAge}세와 거의 같은 또래로 보여요.`;
+  if (diff <= -2) el.textContent = `실제 나이 ${S.actualAge}세보다 ${-diff}세 어려 보이는 얼굴입니다.`;
+  else if (diff >= 2) el.textContent = `실제 나이 ${S.actualAge}세보다 ${diff}세 성숙해 보입니다.`;
+  else el.textContent = `실제 나이 ${S.actualAge}세와 거의 같은 또래로 보입니다.`;
 }
 
-function renderRoutine(scores) {
-  const weakest = Object.entries(scores).sort((a, b) => a[1] - b[1]).slice(0, 2).map(([k]) => k);
+function renderChart() {
+  const c = buildChart();
+  els.docBody.innerHTML = c.paras.map((p, i) => `<p${i === 0 ? ' class="first"' : ''}>${p}</p>`).join('');
+  els.rxList.innerHTML = c.rx.map(r => `
+    <li><span class="rx-n">${r.n}</span><div><b>${r.t}</b><p>${r.d}</p></div></li>`).join('');
+}
+
+function renderDx() {
+  const rows = AREAS.map(a => ({ ...a, score: Math.round(S.scores[a.key]) }));
+  els.dxList.innerHTML = rows.map(a => {
+    const [grade, lvl] = GRADE(a.score);
+    const tone = a.score >= 78 ? 'good' : a.score >= 58 ? 'warn' : 'low';
+    const t = AREA_TEXT[a.key];
+    const subs = t.sub(S.metrics, a.score).map(s => `
+      <li><span class="sub-label">${s.label}</span><span class="sub-state" data-s="${s.state}">${s.state}</span><span class="sub-note">${s.note}</span></li>`).join('');
+    const tx = TREATMENTS.filter(x => x.area.includes(a.key)).slice(0, 3)
+      .map(x => `<button type="button" class="dx-chip" data-jump="${x.key}">${x.short} <i>${fmt(pickOf(x).p1)}만</i></button>`).join('');
+    return `
+      <li class="dx" data-key="${a.key}">
+        <div class="dx-top">
+          <div class="dx-name"><b>${a.name}</b><small>${a.sub}</small></div>
+          <div class="dx-grade" data-tone="${tone}"><b>${grade}</b><span>${lvl}</span></div>
+          <div class="dx-score"><b>${a.score}</b><small>/100</small></div>
+        </div>
+        <div class="dx-bar"><i data-tone="${tone}" style="width:${a.score}%"></i></div>
+        <ul class="dx-subs">${subs}</ul>
+        <p class="dx-find">${areaFinding(a.key, a.score)}</p>
+        <div class="dx-chips">${tx}</div>
+      </li>`;
+  }).join('');
+  els.dxList.querySelectorAll('[data-jump]').forEach(b => {
+    b.addEventListener('click', () => {
+      const key = b.dataset.jump;
+      S.cat = 'all';
+      renderTabs(); renderTreats();
+      const el = document.querySelector(`.tx[data-key="${key}"]`);
+      if (el) {
+        S.open[key] = true; renderTreats();
+        document.querySelector(`.tx[data-key="${key}"]`).scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    });
+  });
+}
+
+function renderTabs() {
+  els.catTabs.innerHTML = CATS.map(c => `
+    <button type="button" role="tab" data-cat="${c.id}" aria-selected="${S.cat === c.id}">${c.name}</button>`).join('');
+  els.catTabs.querySelectorAll('button').forEach(b => {
+    b.addEventListener('click', () => { S.cat = b.dataset.cat; renderTabs(); renderTreats(); });
+  });
+}
+
+function renderTreats() {
+  const list = TREATMENTS.filter(t => S.cat === 'all' || t.cat === S.cat);
+  els.treatList.innerHTML = list.map(t => {
+    const on = !!S.toggles[t.key];
+    const o = pickOf(t);
+    const open = !!S.open[t.key];
+    const effTxt = Object.keys(t.eff).map(k => AREAS.find(a => a.key === k).name).join('·');
+    return `
+      <article class="tx${on ? ' is-on' : ''}" data-key="${t.key}" aria-checked="${on}" role="checkbox" tabindex="0">
+        <div class="tx-head">
+          <span class="tx-ico" aria-hidden="true">${t.icon}</span>
+          <div class="tx-main">
+            <b class="tx-name">${t.name}</b>
+            <span class="tx-sub">${t.tag} · ${t.range}</span>
+          </div>
+          <button type="button" class="switch" data-sw="${t.key}" aria-pressed="${on}" aria-label="${t.name} 선택"></button>
+        </div>
+        <div class="tx-detail" ${open ? '' : 'hidden'}>
+          <div class="tx-opts">
+            ${t.opts.map(op => `<button type="button" class="opt${op.id === o.id ? ' is-sel' : ''}" data-opt="${t.key}:${op.id}">
+              <b>${op.label}</b><span>${fmt(op.p1)}만</span><i>${op.note}</i></button>`).join('')}
+          </div>
+          <dl class="tx-facts">
+            <div><dt>기대 효과</dt><dd>${effTxt} 개선</dd></div>
+            <div><dt>통증</dt><dd>${'●'.repeat(t.pain)}${ '○'.repeat(5 - t.pain) } <small>${t.pain}/5</small></dd></div>
+            <div><dt>시술 시간</dt><dd>${t.time}</dd></div>
+            <div><dt>회복(다운타임)</dt><dd>${t.down}</dd></div>
+            <div><dt>유지 기간</dt><dd>${t.keep}</dd></div>
+            <div><dt>권장 주기</dt><dd>${t.cycle}</dd></div>
+          </dl>
+          <p class="tx-why"><b>이 부위에 왜</b> ${t.why}</p>
+          <p class="tx-fact"><b>⚠ 전문의 팩트체크</b> ${t.fact}</p>
+          <div class="tx-actions">
+            <button type="button" class="mini-btn" data-preview="${t.key}">이 시술만 미리보기</button>
+            <button type="button" class="mini-btn" data-pick="${t.key}">${on ? '선택 해제' : '이 시술 선택'}</button>
+          </div>
+        </div>
+        <button type="button" class="tx-more" data-more="${t.key}" aria-expanded="${open}">${open ? '상세 접기' : '상세 · 팩트체크 보기'}</button>
+      </article>`;
+  }).join('');
+}
+
+function bindTreats() {
+  els.treatList.addEventListener('click', (e) => {
+    const sw = e.target.closest('[data-sw]');
+    if (sw) { toggle(sw.dataset.sw); return; }
+    const more = e.target.closest('[data-more]');
+    if (more) { S.open[more.dataset.more] = !S.open[more.dataset.more]; renderTreats(); return; }
+    const opt = e.target.closest('[data-opt]');
+    if (opt) {
+      const [k, id] = opt.dataset.opt.split(':');
+      S.picks[k] = id;
+      S.plan = null;
+      renderTreats(); renderDashboard(); renderTotals(); drawPreview();
+      return;
+    }
+    const prev = e.target.closest('[data-preview]');
+    if (prev) { previewOnly(prev.dataset.preview); return; }
+    const pick = e.target.closest('[data-pick]');
+    if (pick) { toggle(pick.dataset.pick); return; }
+  });
+  els.treatList.addEventListener('keydown', (e) => {
+    if (e.key !== ' ' && e.key !== 'Enter') return;
+    const card = e.target.closest('.tx');
+    if (card && e.target === card) { e.preventDefault(); toggle(card.dataset.key); }
+  });
+}
+
+function toggle(key) {
+  S.toggles[key] = !S.toggles[key];
+  S.plan = null;
+  renderDashboard();
+  renderChart();
+  renderTreats();
+  renderTotals();
+  drawPreview();
+  animateClip(Object.values(S.toggles).some(Boolean) ? 100 : 0);
+}
+function previewOnly(key) {
+  const only = !(Object.values(S.toggles).filter(Boolean).length === 1 && S.toggles[key]);
+  TREATMENTS.forEach(t => { S.toggles[t.key] = only ? t.key === key : false; });
+  S.plan = null;
+  renderDashboard(); renderChart(); renderTreats(); renderTotals(); drawPreview();
+  animateClip(100);
+  els.compareFrame.scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+
+function renderPlans() {
+  els.planList.innerHTML = PLANS.map(p => `
+    <button type="button" class="plan${S.plan === p.id ? ' is-on' : ''}" data-plan="${p.id}">
+      <span class="plan-ico">${p.icon}</span>
+      <b>${p.name}</b>
+      <span class="plan-sub">${p.sub}</span>
+      <span class="plan-price">${fmt(planTotal(p))}만 원</span>
+      <span class="plan-keys">${Object.keys(p.pick).map(k => TX[k].short).join(' + ')}</span>
+    </button>`).join('');
+  els.planList.querySelectorAll('[data-plan]').forEach(b => {
+    b.addEventListener('click', () => applyPlan(b.dataset.plan));
+  });
+}
+
+function applyPlan(id) {
+  const p = PLANS.find(x => x.id === id);
+  const same = S.plan === id;
+  TREATMENTS.forEach(t => { S.toggles[t.key] = same ? false : !!p.pick[t.key]; });
+  Object.entries(p.pick).forEach(([k, v]) => { S.picks[k] = v; });
+  S.plan = same ? null : id;
+  renderPlans(); renderDashboard(); renderChart(); renderTreats(); renderTotals(); drawPreview();
+  animateClip(same ? 0 : 100);
+}
+
+function renderTotals() {
+  const sel = TREATMENTS.filter(t => S.toggles[t.key]);
+  const base = S.baseAge, care = sel.length ? careAge() : base;
+  const maxDown = sel.reduce((a, t) => Math.max(a, t.downDays), 0);
+  const minKeep = sel.length ? sel.reduce((a, t) => Math.min(a, t.keepM), 999) : 0;
+  els.totals.innerHTML = `
+    <div class="tot"><span>예상 외관 나이</span><b>${base} → <em>${care}</em>세</b><small>${base - care > 0 ? `-${base - care}세` : '변화 없음'}</small></div>
+    <div class="tot"><span>1회 기준 견적</span><b>${fmt(totalPrice())}만 원</b><small>VAT·마취·팁 별도인 곳 많음</small></div>
+    <div class="tot"><span>권장 코스 견적</span><b>${fmt(totalPkg())}만 원</b><small>${sel.length}개 · ${sel.reduce((a, t) => Math.max(a, pickOf(t).ps), 1)}회 구성</small></div>
+    <div class="tot"><span>가장 긴 다운타임</span><b>${sel.length ? (maxDown === 0 ? '당일 복귀' : `약 ${maxDown}일`) : '–'}</b><small>중요 일정은 +2주</small></div>
+    <div class="tot"><span>최단 유지 기간</span><b>${sel.length ? (minKeep >= 12 ? `${Math.round(minKeep / 12)}년` : `${minKeep}개월`) : '–'}</b><small>가장 빨리 돌아오는 시술 기준</small></div>
+    <div class="tot"><span>총 시술 횟수(권장)</span><b>${sel.reduce((a, t) => a + pickOf(t).ps, 0)}회</b><small>방문 1회에 다 못 끝냅니다</small></div>`;
+
+  let note;
+  if (!sel.length) {
+    note = `<b>아직 아무것도 고르지 않으셨습니다.</b> 그게 합리적일 수 있습니다. 지금 상태에서 돈을 안 쓰고 할 수 있는 건 <a href="#homecare">홈케어 대안</a>과 <a href="#sun">자외선 차단</a>입니다. 레티노이드·나이아신아마이드·세라마이드로 3개월 버텨보고, 그 뒤에도 남는 고민만 시술로 가면 됩니다.`;
+  } else {
+    const slow = sel.filter(t => pickOf(t).ps >= 3).sort((a, b) => pickOf(b).ps - pickOf(a).ps)[0];
+    const quick = sel.filter(t => t.downDays <= 1);
+    note = `<b>${fmt(totalPrice())}만 원(1회)</b>, 권장 코스로는 <b>${fmt(totalPkg())}만 원</b>입니다. `;
+    if (slow) note += `${slow.short}은 ${pickOf(slow).ps}회라 ${pickOf(slow).ps >= 3 ? '최소 두 달' : '한 달'}이 걸립니다 — 결과를 급하게 판단하지 마세요. `;
+    if (quick.length) note += `${quick.map(t => t.short).join('·')}는 다운타임이 사실상 없어 첫 방문에 묶어도 됩니다. `;
+    note += `결제 전에 <b>서면 견적</b>으로 마취비·팁값·VAT 포함 여부를 확인하세요.`;
+  }
+  els.planNote.innerHTML = note;
+}
+
+function renderChecks() {
+  els.checks.innerHTML = CHECKLIST.map(([t, d], i) => `
+    <li><label><input type="checkbox" id="chk${i}"><span class="chk-body"><b class="chk-t">${t}</b><span class="chk-d">${d}</span></span></label></li>`).join('');
+}
+
+function renderRoutine() {
+  const s = S.scores;
+  const weak = AREAS.map(a => ({ k: a.key, s: s[a.key] })).sort((a, b) => a.s - b.s).slice(0, 3).map(x => x.k);
   const cards = [];
-  const push = (tag, title, body) => cards.push({ tag, title, body });
+  cards.push(['AM', '순한 세안 + 보습 3분', '미지근한 물로 30초. 세안 후 3분 안에 보습제를 발라야 증발을 막습니다. 아부다비는 실내 냉방으로 속건조가 심합니다.']);
+  cards.push(['AM', '자외선 차단은 정량', 'SPF50+ PA++++를 500원 동전 크기만큼. 실내 창가·차 안도 UVA는 들어옵니다.']);
+  if (weak.includes('wrinkle')) cards.push(['PM', '레티날은 격일부터', '저녁 콩알만큼. 첫 2주는 격일, 이후 매일. 낮에는 반드시 자외선 차단. 임신·수유 중 금지.']);
+  if (weak.includes('tone')) cards.push(['AM', '비타민C + 나이아신아마이드', '아침 세안 후 2~3방울. 잡티가 새로 생기는 걸 막는 쪽이라 꾸준함이 핵심입니다.']);
+  if (weak.includes('pore')) cards.push(['PM', '모공은 결부터', '나이아신아마이드·저농도 레티노이드로 결을 세우고, 피지는 살리실산으로 주 2회만.']);
+  if (weak.includes('redness')) cards.push(['PM', '장벽이 먼저', '붉은기가 있으면 기능성 성분을 줄이고 세라마이드 크림으로 4주. 그래도 남으면 진료.']);
+  if (weak.includes('jaw') || weak.includes('cheek')) cards.push(['LIFE', '나트륨·수면·자세', '짠 음식과 늦은 음주는 다음 날 눈밑·턱밑 붓기로 나타납니다. 7시간 수면이 가장 값싼 리프팅입니다.']);
+  cards.push(['LIFE', '눈 비비지 않기', '색소형 다크서클의 흔한 원인입니다. 알레르기·건조로 비비게 되면 원인부터 잡으세요.']);
 
-  push('AM', '순한 세안 + 보습', '미지근한 물로 짧게 씻고 세안 후 3분 안에 보습제를 올려요. 아부다비·두바이는 실내 냉방으로 건조해지기 쉬워요.');
-  push('AM', '자외선 차단', 'SPF50·PA++++를 얼굴 전체에 충분히. 실내 창가와 차 안에서도 자외선은 들어옵니다.');
-  if (weakest.includes('eye')) push('EYE', '눈가 집중 케어', '카페인·펩타이드 아이크림을 아랫눈꺼풀에 얇게. 아침 냉찜질 3분이 그늘 완화에 도움이 돼요.');
-  if (weakest.includes('forehead')) push('PM', '레티놀은 천천히', '레티놀 0.1~0.3%를 주 2회부터, 보습제 다음 단계로. 자외선 차단을 함께 할 때만 쓰세요.');
-  if (weakest.includes('cheek') || weakest.includes('jaw')) push('PM', '볼륨·탄력 관리', '나이아신아마이드·펩타이드 세럼을 팔자·볼에. 수면과 자세(높은 베개 피하기)가 먼저예요.');
-  push('LIFE', '수분·나트륨·수면', '물 1.5~2L, 짠 음식과 늦은 음주는 다음 날 눈밑 붓기로 나타나요. 7시간 수면이 가장 값싼 관리예요.');
-
-  els.routineGrid.innerHTML = cards.slice(0, 4).map(c => `
+  els.routineGrid.innerHTML = cards.slice(0, 6).map(c => `
     <article class="routine-card">
-      <h4><span>${c.tag}</span>${c.title}</h4>
-      <p>${c.body}</p>
+      <h4><span>${c[0]}</span>${c[1]}</h4>
+      <p>${c[2]}</p>
     </article>`).join('');
 }
 
-/* ── 10. 결과 카드 ── */
+function cpLink(name) {
+  return 'https://www.coupang.com/np/search?q=' + encodeURIComponent(name);
+}
+
+function renderHomecare() {
+  els.homeList.innerHTML = HOMECARE.map(h => `
+    <article class="care">
+      <div class="care-top">
+        <span class="care-ic">${h.icon}</span>
+        <span class="care-tag">${h.tag}</span>
+      </div>
+      <b class="care-name">${h.brand} ${h.name}</b>
+      <p class="care-meta">${h.vol} · ${h.price}</p>
+      <p class="care-key"><span>핵심 성분</span>${h.key}</p>
+      <dl class="care-dl">
+        <div><dt>맞는 고민</dt><dd>${h.good}</dd></div>
+        <div><dt>쓰는 법</dt><dd>${h.how}</dd></div>
+        <div><dt>한계</dt><dd>${h.limit}</dd></div>
+      </dl>
+      <p class="care-note">${h.note}</p>
+      <a class="cp-btn" href="${cpLink(h.brand + ' ' + h.name)}" target="_blank" rel="noopener nofollow">쿠팡에서 보기 <span aria-hidden="true">↗</span></a>
+    </article>`).join('');
+
+  els.homeLimits.innerHTML = HOME_LIMITS.map(([k, v, s]) => `
+    <li data-s="${s}"><b>${k}</b><span>${v}</span><i>${s === 'ok' ? '가능' : s === 'part' ? '부분적' : '어려움'}</i></li>`).join('');
+}
+
+function renderSun() {
+  els.sunList.innerHTML = SUNSCREENS.map(s => `
+    <article class="sun">
+      <div class="sun-top">
+        <span class="sun-ic">${s.icon}</span>
+        <span class="sun-tag">${s.tag}</span>
+      </div>
+      <b class="sun-name">${s.brand} ${s.name}</b>
+      <p class="sun-meta">${s.vol} · ${s.spf}</p>
+      <p class="sun-price">${s.price}</p>
+      <dl class="sun-dl">
+        <div><dt>자차 타입</dt><dd>${s.type}</dd></div>
+        <div><dt>백탁</dt><dd>${s.white}</dd></div>
+        <div><dt>사용감</dt><dd>${s.feel}</dd></div>
+        <div><dt>추천</dt><dd>${s.good}</dd></div>
+        <div><dt>아쉬운 점</dt><dd>${s.bad}</dd></div>
+      </dl>
+      <p class="sun-why">${s.why}</p>
+      <a class="cp-btn" href="${cpLink(s.brand + ' ' + s.name)}" target="_blank" rel="noopener nofollow">쿠팡에서 가격 보기 <span aria-hidden="true">↗</span></a>
+    </article>`).join('');
+}
+
+function renderPriceTable() {
+  const tb = els.priceTable.querySelector('tbody');
+  tb.innerHTML = TREATMENTS.map(t => `
+    <tr><th scope="row">${t.icon} ${t.name}</th><td>${t.range}</td><td>${t.down}</td><td>${t.keep}</td></tr>`).join('');
+}
+
+/* ── 11. 결과 카드 ── */
 function buildCard() {
-  const cw = 1080, chh = 1350;
+  const cw = 1080, chh = 1500;
   const c = mkCanvas(cw, chh);
   const ctx = c.getContext('2d');
   const FONT = '"Pretendard Variable",Pretendard,"Apple SD Gothic Neo","Malgun Gothic","Noto Sans KR",sans-serif';
 
   const bg = ctx.createLinearGradient(0, 0, cw, chh);
   bg.addColorStop(0, '#fdf8f3'); bg.addColorStop(.55, '#faf3ec'); bg.addColorStop(1, '#f7ece8');
-  ctx.fillStyle = bg;
-  ctx.fillRect(0, 0, cw, chh);
+  ctx.fillStyle = bg; ctx.fillRect(0, 0, cw, chh);
 
-  ctx.fillStyle = '#a95a72';
-  ctx.font = `700 26px ${FONT}`;
+  ctx.fillStyle = '#a95a72'; ctx.font = `700 26px ${FONT}`;
   ctx.fillText('얼굴나이 랩', 68, 92);
-  ctx.fillStyle = '#938a8f';
-  ctx.font = `600 19px ${FONT}`;
-  ctx.fillText('한국 시술 견적 리포트 · FACE QUOTE', 68, 124);
+  ctx.fillStyle = '#938a8f'; ctx.font = `600 19px ${FONT}`;
+  ctx.fillText('피부과 전문의 시점 얼굴 차트 · DERM CHART', 68, 124);
 
   const crop = faceCrop(S.src, S.face, 960 / 600);
-  ctx.save();
-  roundRect(ctx, 60, 158, 960, 600, 34);
-  ctx.clip();
-  ctx.fillStyle = '#e8e0d8';
-  ctx.fillRect(60, 158, 960, 600);
-  ctx.drawImage(afterCanvas(), crop.sx, crop.sy, crop.sw, crop.sh, 60, 158, 960, 600);
+  ctx.save(); roundRect(ctx, 60, 156, 960, 600, 34); ctx.clip();
+  ctx.fillStyle = '#e8e0d8'; ctx.fillRect(60, 156, 960, 600);
+  ctx.drawImage(afterCanvas(), crop.sx, crop.sy, crop.sw, crop.sh, 60, 156, 960, 600);
   ctx.restore();
+  ctx.fillStyle = 'rgba(24,20,22,.55)'; roundRect(ctx, 84, 702, 178, 40, 20); ctx.fill();
+  ctx.fillStyle = '#fffdf9'; ctx.font = `700 18px ${FONT}`;
+  ctx.fillText('시뮬레이션', 106, 729);
 
-  ctx.fillStyle = 'rgba(24,20,22,.55)';
-  roundRect(ctx, 84, 704, 178, 40, 20);
-  ctx.fill();
-  ctx.fillStyle = '#fffdf9';
-  ctx.font = `700 18px ${FONT}`;
-  ctx.fillText('시뮬레이션', 106, 731);
-
-  const base = ageFrom(overall(S.scores));
+  const base = S.baseAge;
   const sel = TREATMENTS.filter(t => S.toggles[t.key]);
-  const total = sel.reduce((a, t) => a + t.price, 0);
-  const drop = sel.reduce((a, t) => a + t.delta, 0);
-  const care = Math.max(19, base - drop);
+  const care = sel.length ? careAge() : base;
 
-  ctx.fillStyle = '#938a8f';
-  ctx.font = `600 21px ${FONT}`;
-  ctx.fillText('추정 외관 나이', 68, 838);
-  ctx.fillText('견적 합계', 566, 838);
-
-  ctx.font = `750 92px ${FONT}`;
+  ctx.fillStyle = '#938a8f'; ctx.font = `600 21px ${FONT}`;
+  ctx.fillText('추정 외관 나이', 68, 836);
+  ctx.fillText('1회 기준 견적', 566, 836);
+  ctx.font = `750 90px ${FONT}`;
   ctx.fillStyle = '#1d1a1c';
   const wBase = ctx.measureText(String(base)).width;
-  ctx.fillText(String(base), 64, 930);
-  ctx.fillStyle = '#6d6569';
-  ctx.font = `600 24px ${FONT}`;
-  ctx.fillText('세', 64 + wBase + 10, 926);
+  ctx.fillText(String(base), 64, 926);
+  ctx.fillStyle = '#6d6569'; ctx.font = `600 24px ${FONT}`;
+  ctx.fillText('세', 64 + wBase + 10, 922);
+  ctx.font = `750 90px ${FONT}`; ctx.fillStyle = '#a95a72';
+  const tot = fmt(totalPrice());
+  const wTot = ctx.measureText(tot).width;
+  ctx.fillText(tot, 562, 926);
+  ctx.fillStyle = '#6d6569'; ctx.font = `600 26px ${FONT}`;
+  ctx.fillText('만 원', 562 + wTot + 10, 922);
 
-  ctx.font = `750 92px ${FONT}`;
-  ctx.fillStyle = '#a95a72';
-  const wTotal = ctx.measureText(String(total)).width;
-  ctx.fillText(String(total), 562, 930);
-  ctx.fillStyle = '#6d6569';
-  ctx.font = `600 26px ${FONT}`;
-  ctx.fillText('만 원', 562 + wTotal + 10, 926);
+  ctx.fillStyle = '#3a3438'; ctx.font = `600 24px ${FONT}`;
+  ctx.fillText(sel.length ? `조합 적용 시 ${care}세 (${base - care > 0 ? '-' + (base - care) : '0'}세)` : '시술 미선택 · 홈케어 대안 참고', 68, 982);
 
-  ctx.fillStyle = '#3a3438';
-  ctx.font = `600 24px ${FONT}`;
-  ctx.fillText(drop > 0 ? `시술 적용 시 ${care}세 (${-drop}세)` : '시술 미선택', 68, 986);
-
-  const keys = Object.keys(REGION_INFO);
-  let y = 1026;
-  keys.forEach(k => {
-    const s = Math.round(S.scores[k]);
-    ctx.fillStyle = '#3a3438';
-    ctx.font = `650 21px ${FONT}`;
-    ctx.fillText(REGION_INFO[k].name, 68, y + 8);
-    ctx.fillStyle = '#efe6de';
-    roundRect(ctx, 268, y - 8, 556, 16, 8);
-    ctx.fill();
-    const colors = { good: ['#a9c19f', '#7d9a72'], warn: ['#e4c08c', '#c99a58'], low: ['#e7b58f', '#c98095'] }[toneOf(s)];
-    const grad = ctx.createLinearGradient(268, 0, 824, 0);
-    grad.addColorStop(0, colors[0]); grad.addColorStop(1, colors[1]);
-    ctx.fillStyle = grad;
-    roundRect(ctx, 268, y - 8, Math.max(6, 556 * (s / 100)), 16, 8);
-    ctx.fill();
-    ctx.fillStyle = '#1d1a1c';
-    ctx.font = `700 22px ${FONT}`;
-    ctx.fillText(String(s), 860, y + 8);
-    y += 46;
+  let y = 1030;
+  const rows = AREAS.map(a => ({ n: a.name, s: Math.round(S.scores[a.key]) })).sort((a, b) => a.s - b.s);
+  rows.forEach(r => {
+    ctx.fillStyle = '#3a3438'; ctx.font = `650 20px ${FONT}`;
+    ctx.fillText(r.n, 68, y + 8);
+    ctx.fillStyle = '#efe6de'; roundRect(ctx, 300, y - 8, 520, 14, 7); ctx.fill();
+    const col = r.s >= 78 ? ['#a9c19f', '#7d9a72'] : r.s >= 58 ? ['#e4c08c', '#c99a58'] : ['#e7b58f', '#c98095'];
+    const g2 = ctx.createLinearGradient(300, 0, 820, 0);
+    g2.addColorStop(0, col[0]); g2.addColorStop(1, col[1]);
+    ctx.fillStyle = g2;
+    roundRect(ctx, 300, y - 8, Math.max(6, 520 * (r.s / 100)), 14, 7); ctx.fill();
+    ctx.fillStyle = '#1d1a1c'; ctx.font = `700 21px ${FONT}`;
+    ctx.fillText(String(r.s), 852, y + 8);
+    y += 40;
   });
+
+  if (sel.length) {
+    ctx.fillStyle = '#6d6569'; ctx.font = `600 18px ${FONT}`;
+    ctx.fillText(sel.map(t => t.short).join(' · '), 68, y + 14);
+  }
 
   const d = new Date();
   const dateStr = `${d.getFullYear()}.${String(d.getMonth() + 1).padStart(2, '0')}.${String(d.getDate()).padStart(2, '0')}`;
-  ctx.fillStyle = '#938a8f';
-  ctx.font = `500 19px ${FONT}`;
-  ctx.fillText(dateStr + ' · 한국 평균 시장가 기준 참고용 · 의료 진단 아님', 68, 1268);
-  ctx.fillStyle = '#a95a72';
-  ctx.font = `600 19px ${FONT}`;
-  ctx.fillText(location.host + location.pathname, 68, 1302);
-
+  ctx.fillStyle = '#938a8f'; ctx.font = `500 18px ${FONT}`;
+  ctx.fillText(dateStr + ' · 한국 평균 시장가 참고용 · 의료 진단 아님', 68, 1432);
+  ctx.fillStyle = '#a95a72'; ctx.font = `600 18px ${FONT}`;
+  ctx.fillText(location.host + location.pathname, 68, 1462);
   return c;
 }
 
 function saveCard() {
   try {
     buildCard().toBlob(blob => {
-      if (!blob) { els.saveNote.textContent = '카드를 만들지 못했어요. 다시 시도해 주세요.'; return; }
+      if (!blob) { els.saveNote.textContent = '카드를 만들지 못했습니다. 다시 시도해 주세요.'; return; }
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
-      a.href = url;
-      a.download = '얼굴나이-견적-리포트.png';
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
+      a.href = url; a.download = '얼굴차트-견적-리포트.png';
+      document.body.appendChild(a); a.click(); a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 4000);
-      els.saveNote.textContent = '결과 카드를 저장했어요. (사진은 서버로 전송되지 않았습니다)';
+      els.saveNote.textContent = '차트 카드를 저장했습니다. (사진은 서버로 전송되지 않았습니다)';
     }, 'image/png');
   } catch (e) {
-    els.saveNote.textContent = '카드를 만들지 못했어요. 다시 시도해 주세요.';
+    els.saveNote.textContent = '카드를 만들지 못했습니다. 다시 시도해 주세요.';
   }
 }
-
 async function shareResult() {
   try {
     const blob = await new Promise(r => buildCard().toBlob(r, 'image/png'));
-    const file = new File([blob], '얼굴나이-견적-리포트.png', { type: 'image/png' });
-    const base = ageFrom(overall(S.scores));
-    const sel = TREATMENTS.filter(t => S.toggles[t.key]);
-    const total = sel.reduce((a, t) => a + t.price, 0);
-    const drop = sel.reduce((a, t) => a + t.delta, 0);
-    const text = `내 외관 나이 ${base}세 · 선택 시술 시 ${Math.max(19, base - drop)}세 · 총 예상 견적 ${total}만 원`;
+    const file = new File([blob], '얼굴차트-견적-리포트.png', { type: 'image/png' });
+    const text = `내 외관 나이 ${S.baseAge}세 · 선택 조합 시 ${careAge()}세 · 1회 기준 ${fmt(totalPrice())}만 원`;
     if (navigator.canShare && navigator.canShare({ files: [file] })) {
-      await navigator.share({ files: [file], title: '얼굴나이 랩 · 한국 시술 견적', text });
-      els.saveNote.textContent = '공유 창을 열었어요.';
+      await navigator.share({ files: [file], title: '얼굴나이 랩 · 전문의 시점 얼굴 차트', text });
+      els.saveNote.textContent = '공유 창을 열었습니다.';
       return;
     }
     if (navigator.clipboard && navigator.clipboard.writeText) {
       await navigator.clipboard.writeText(location.href);
-      els.saveNote.textContent = '링크를 복사했어요. 카드는 [결과 카드 저장]으로 받을 수 있어요.';
+      els.saveNote.textContent = '링크를 복사했습니다. 카드는 [차트 카드 저장]으로 받을 수 있습니다.';
       return;
     }
     throw new Error('unsupported');
   } catch (e) {
-    els.saveNote.textContent = '공유를 시작하지 못했어요. [결과 카드 저장]을 이용해 주세요.';
+    els.saveNote.textContent = '공유를 시작하지 못했습니다. [차트 카드 저장]을 이용해 주세요.';
   }
 }
 
-/* ── 11. 흐름 ── */
+/* ── 12. 흐름 ── */
 function showStage(name) {
   els.stageLoad.hidden = name !== 'load';
   els.stageResult.hidden = name !== 'result';
@@ -1169,7 +2205,6 @@ async function analyze(img, opts = {}) {
   els.stageLoad.scrollIntoView({ behavior: 'smooth', block: 'center' });
   await tick(40);
 
-  /* 측정은 기존과 동일하게 최대 900px 캔버스에서 (캘리브레이션 유지) */
   const canvasS = drawToSource(img, ANALYSIS_MAX);
   progress(22, '얼굴을 찾는 중…');
   await tick(20);
@@ -1186,16 +2221,15 @@ async function analyze(img, opts = {}) {
     mode = 'skin';
     if (!faceS) { const err = new Error('noface'); err.code = 'noface'; throw err; }
   }
-  S.mode = mode;
-  S.lm = lm;
-  progress(44, '부위별 결을 계산하는 중…', mode === 'skin' ? '얼굴 인식이 어려워 간이 측정으로 분석합니다.' : '');
+  S.mode = mode; S.lm = lm;
+  progress(44, '7개 항목을 재는 중…', mode === 'skin' ? '얼굴 인식이 어려워 간이 측정으로 분석합니다.' : '');
 
   const A = normalizeToFace(canvasS, faceS, ANALYSIS_FACE_W, 1100, 4);
   const roisA = lm ? roisFromLandmarks(lm, A.canvas.width, A.canvas.height, A.face) : roisProportional(A.face);
   clampRois(roisA, A.canvas.width, A.canvas.height);
   const maskA = buildMeasureMask(A.canvas);
 
-  progress(62, '피부 결·그늘을 재는 중…');
+  progress(62, '그늘·주름·톤을 계산하는 중…');
   await tick(20);
   const px = prepPixels(A.canvas);
   px.maskW = maskA.data;
@@ -1203,7 +2237,6 @@ async function analyze(img, opts = {}) {
   S.scores = scoresFromMetrics(S.metrics);
   S.baseAge = ageFrom(overall(S.scores));
 
-  /* 렌더용 캔버스 (얼굴 폭 640, 원본 해상도 유지) — 원본에서 다시 그린다 */
   const canvasR = drawToSource(img, RENDER_MAX);
   const rk = canvasR.width / canvasS.width;
   const faceR = {
@@ -1218,28 +2251,38 @@ async function analyze(img, opts = {}) {
   progress(78, '보정 마스크를 만드는 중…');
   await tick(10);
   S.masks = buildMasks(R.canvas, R.face, lm);
-  if (DEBUG) window.__faMask = S.masks.canvas;
 
-  window.__faDebug = {
-    mode, face: S.face, render: { W: R.canvas.width, H: R.canvas.height },
-    rois: S.rois, metrics: S.metrics, scores: S.scores, age: S.baseAge,
-    analysis: { W: A.canvas.width, H: A.canvas.height, face: A.face, rois: roisA, source: { W: canvasS.width, H: canvasS.height } }
-  };
+  if (DEBUG) {
+    window.__faDebug = {
+      mode, face: S.face, render: { W: R.canvas.width, H: R.canvas.height },
+      rois: S.rois, metrics: S.metrics, scores: S.scores, age: S.baseAge,
+      analysis: { W: A.canvas.width, H: A.canvas.height, face: A.face, rois: roisA }
+    };
+  }
 
-  progress(90, '외관 나이를 추정하는 중…');
+  progress(90, '차트를 정리하는 중…');
   await tick(30);
 
-  S.toggles = { eye: false, botox: false, lifting: false, tone: false };
+  TREATMENTS.forEach(t => { S.toggles[t.key] = false; });
+  S.picks = {}; S.plan = null; S.open = {};
   S.actualAge = null;
-  document.getElementById('actualAge').value = '';
-  S.afterCache = null; S.afterKey = '';
-  S.clip = 0;
-  document.querySelectorAll('.treat').forEach(b => b.setAttribute('aria-pressed', 'false'));
+  const ai = document.getElementById('actualAge');
+  if (ai) ai.value = '';
+  S.afterCache = null; S.afterKey = ''; S.clip = 0;
   els.modeChip.textContent = S.sample ? '예시 사진' : (mode === 'skin' ? '간이 측정' : '얼굴 인식');
 
-  renderRegions(S.scores);
-  updateDashboard();
-  renderRoutine(S.scores);
+  renderChart();
+  renderDx();
+  renderPlans();
+  renderTabs();
+  renderTreats();
+  renderDashboard();
+  renderTotals();
+  renderRoutine();
+  renderHomecare();
+  renderSun();
+  renderPriceTable();
+  renderChecks();
   showStage('result');
   requestAnimationFrame(() => { drawPreview(); applyClip(); });
   setTimeout(() => els.stageResult.scrollIntoView({ behavior: 'smooth', block: 'start' }), 120);
@@ -1276,14 +2319,14 @@ async function loadSample() {
     const img = await loadImageFromBlob(await res.blob());
     await analyze(img, { sample: true });
   } catch (e) {
-    showError('예시 사진을 불러오지 못했어요. 내 사진으로 시도해 주세요.');
+    showError('예시 사진을 불러오지 못했습니다. 내 사진으로 시도해 주세요.');
   }
 }
 
 async function handleFile(file) {
   if (!file || S.busy) return;
-  if (!/^image\//.test(file.type)) { showError('이미지 파일이 아니에요. JPG·PNG 사진을 선택해 주세요.'); return; }
-  if (file.size > 25 * 1024 * 1024) { showError('사진 용량이 너무 커요. 25MB 이하 사진을 선택해 주세요.'); return; }
+  if (!/^image\//.test(file.type)) { showError('이미지 파일이 아닙니다. JPG·PNG 사진을 선택해 주세요.'); return; }
+  if (file.size > 25 * 1024 * 1024) { showError('사진 용량이 너무 큽니다. 25MB 이하 사진을 선택해 주세요.'); return; }
   S.busy = true;
   try {
     const row = document.getElementById('retryRow');
@@ -1291,46 +2334,58 @@ async function handleFile(file) {
     const img = await loadImageFromBlob(file);
     await analyze(img);
   } catch (e) {
-    if (e && e.code === 'noface') showError('사진에서 얼굴을 찾지 못했어요.');
-    else showError('사진을 읽지 못했어요. 다른 사진으로 시도해 주세요.');
+    if (e && e.code === 'noface') showError('사진에서 얼굴을 찾지 못했습니다.');
+    else showError('사진을 읽지 못했습니다. 다른 사진으로 시도해 주세요.');
   } finally {
     S.busy = false;
   }
 }
 
-function setAll(on) {
-  TREATMENTS.forEach(t => { S.toggles[t.key] = on; });
-  document.querySelectorAll('.treat').forEach(b => b.setAttribute('aria-pressed', String(on)));
-  S.afterCache = null; S.afterKey = '';
-  updateDashboard();
-  drawPreview();
-}
-
-/* ── 12. 이벤트 ── */
+/* ── 13. 이벤트 ── */
 function bind() {
   const id = (x) => document.getElementById(x);
+  const q = (x) => document.querySelector(x);
   els.stageLoad = id('stageLoad');
   els.stageResult = id('stageResult');
   els.loadTitle = id('loadTitle');
   els.loadSub = id('loadSub');
   els.loadBar = id('loadBar');
-  els.loadRing = document.querySelector('.load-ring');
+  els.loadRing = q('.load-ring');
   els.compareFrame = id('compareFrame');
   els.cvBefore = id('cvBefore');
   els.cvAfter = id('cvAfter');
   els.compareHandle = id('compareHandle');
   els.compareRange = id('compareRange');
-  els.tagLeft = document.querySelector('.compare-tag.left');
-  els.tagRight = document.querySelector('.compare-tag.right');
+  els.tagLeft = q('.compare-tag.left');
+  els.tagRight = q('.compare-tag.right');
   els.ageNow = id('ageNow');
   els.ageCare = id('ageCare');
   els.ageCareDelta = id('ageCareDelta');
   els.ageVsActual = id('ageVsActual');
   els.totalPrice = id('totalPrice');
+  els.totalPkg = id('totalPkg');
   els.totalCount = id('totalCount');
+  els.dashDown = id('dashDown');
+  els.dashKeep = id('dashKeep');
+  els.dashCount = id('dashCount');
   els.careChips = id('careChips');
-  els.regions = id('regions');
+  els.docBody = id('docBody');
+  els.rxList = id('rxList');
+  els.dxList = id('dxList');
+  els.catTabs = id('catTabs');
+  els.treatList = id('treatList');
+  els.planList = id('planList');
+  els.totals = id('totals');
+  els.planNote = id('planNote');
+  els.checks = id('checks');
+  els.homeList = id('homeList');
+  els.homeLimits = id('homeLimits');
+  els.sunList = id('sunList');
+  els.zz_eye = id('zz-eye');
+  els.zz_fore = id('zz-fore');
+  els.zz_jaw = id('zz-jaw');
   els.routineGrid = id('routineGrid');
+  els.priceTable = id('priceTable');
   els.modeChip = id('modeChip');
   els.saveNote = id('saveNote');
 
@@ -1349,31 +2404,21 @@ function bind() {
 
   id('btnSample').addEventListener('click', loadSample);
 
-  id('treats').addEventListener('click', (e) => {
-    const btn = e.target.closest('.treat');
-    if (!btn) return;
-    const key = btn.dataset.key;
-    S.toggles[key] = !S.toggles[key];
-    btn.setAttribute('aria-pressed', String(S.toggles[key]));
-    S.afterCache = null; S.afterKey = '';
-    updateDashboard();
-    drawPreview();
-    animateClip(Object.values(S.toggles).some(Boolean) ? 100 : 0);
-  });
-
   els.compareFrame.setAttribute('role', 'button');
   els.compareFrame.setAttribute('tabindex', '0');
   els.compareFrame.setAttribute('aria-label', '사진을 눌러 시술 전과 후를 비교합니다');
   els.compareFrame.addEventListener('click', () => {
     if (!S.src) return;
     if (S.clip >= 98) { animateClip(0); return; }
-    if (!Object.values(S.toggles).some(Boolean)) setAll(true);
+    if (!Object.values(S.toggles).some(Boolean)) {
+      TREATMENTS.forEach(t => { S.toggles[t.key] = true; });
+      renderDashboard(); renderTreats(); renderTotals(); drawPreview();
+    }
     animateClip(100);
   });
   els.compareFrame.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); els.compareFrame.click(); }
   });
-
   els.compareRange.addEventListener('input', (e) => {
     S.clip = Number(e.target.value);
     applyClip();
@@ -1391,10 +2436,12 @@ function bind() {
   id('btnActualAge').addEventListener('click', applyActual);
   id('actualAge').addEventListener('keydown', (e) => { if (e.key === 'Enter') applyActual(); });
 
+  bindTreats();
+
   let rz;
   window.addEventListener('resize', () => {
     clearTimeout(rz);
-    rz = setTimeout(() => { if (S.src) drawPreview(); }, 160);
+    rz = setTimeout(() => { if (S.src) drawPreview(); }, 180);
   });
 }
 
