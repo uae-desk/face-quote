@@ -5,6 +5,8 @@ import { buildPrompt, normalizeTreatments, TREATMENT_KEYS } from '../src/prompt.
 import { findImageBlock, editImage, priceOf, ProviderError } from '../src/providers.js';
 import { Quota, dayKeyDubai, nextResetIso, hashIp } from '../src/quota.js';
 import worker, { snapAspect, imageDims, resolveAspect } from '../src/index.js';
+import { analyzeImage, normalizeAnalysis, buildAnalyzePrompt, AnalyzeError, AREA_KEYS } from '../src/vision.js';
+import { sanitizeText, sanitizeDeep, findBanned } from '../src/legal.js';
 
 /* ── 아주 작은 assert ───────────────────────────────────────── */
 let passed = 0;
@@ -89,6 +91,25 @@ await test('시술 0개면 예외', () => {
   let threw = false;
   try { buildPrompt({ treatments: [] }); } catch (_) { threw = true; }
   ok(threw, 'no_treatments 예외');
+});
+
+await test('리프팅 시술이면 윤곽 변화 블록이 들어간다', () => {
+  const p = buildPrompt({ treatments: ['ulthera', 'inmode'] });
+  ok(/LOWER-FACE LIFT/.test(p), '리프팅 블록');
+  ok(/narrower/.test(p) && /double-chin|under the chin/.test(p), '윤곽·이중턱 지시');
+  ok(/MEASURABLE MINIMUM/.test(p), '최소 변화 체크리스트');
+  ok(/submental: the fullness under the chin/.test(p), '인모드 최소 변화');
+  const q = buildPrompt({ treatments: ['pico'] });
+  ok(!/LOWER-FACE LIFT/.test(q), '리프팅 아닌 시술에는 없음');
+  ok(/tone: redness and scattered spots cleared/.test(q), '피코 최소 변화');
+});
+
+await test('14종 모두 고유 효과 문구를 가진다', () => {
+  for (const k of TREATMENT_KEYS) {
+    const p = buildPrompt({ treatments: [k] });
+    ok(new RegExp('^1\\. ' + k.replace('_', ' ') + ' — area:', 'm').test(p), '항목 누락: ' + k);
+    ok(/MEASURABLE MINIMUM[\s\S]*\n- /.test(p), '최소 변화 누락: ' + k);
+  }
 });
 
 /* ── 2. 응답 파서 ───────────────────────────────────────────── */
@@ -564,6 +585,244 @@ await test('없는 경로 404', async () => {
   const { env } = makeEnv();
   const res = await worker.fetch(new Request('https://worker.test/nope'), env);
   eq(res.status, 404, 'status');
+});
+
+/* ── 6. v29 비전 분석 (legal · vision · /api/analyze) ──────── */
+console.log('\n[legal.js]');
+await test('의료법 위험 단어는 다른 말로 바뀐다', () => {
+  const out = sanitizeText('피부과 전문의가 진단한 결과, 질환 치료를 처방합니다. 의사 소견.');
+  ok(findBanned(out).length === 0, '금지어 잔존: ' + findBanned(out).join(','));
+  ok(/분석/.test(out), '진단→분석 치환');
+  ok(/권장/.test(out), '처방→권장 치환');
+  ok(/피부 고민/.test(out), '질환→피부 고민 치환');
+});
+
+await test('정상 문장은 그대로 둔다', () => {
+  const s = '아랫눈꺼풀 아래에 갈색 그늘이 비스듬히 이어집니다.';
+  eq(sanitizeText(s), s, '변형 없음');
+  eq(findBanned(s), [], '금지어 없음');
+});
+
+await test('긴 문자열은 잘라낸다', () => {
+  ok(sanitizeText('가'.repeat(700)).length <= 601, '길이 제한');
+});
+
+await test('깊은 객체까지 정리된다', () => {
+  const clean = sanitizeDeep({ a: ['진단 결과'], b: { c: '치료가 필요' } });
+  eq(findBanned(JSON.stringify(clean)), [], '중첩 금지어 제거');
+});
+
+console.log('\n[vision.js]');
+const RAW_ANALYSIS = {
+  apparentAge: 44,
+  summary: '눈밑 그늘이 가장 먼저 보이고, 이마 주름은 옆은 편입니다.',
+  confidence: 'high',
+  areas: [
+    { key: 'eye', score: 52, priority: 1, observation: '아랫눈꺼풀 아래 갈색 그늘이 광대 안쪽까지 이어집니다.', signals: [{ label: '다크서클', state: '뚜렷', note: '눈밑 띠 대비' }], treatments: ['eye_filler', 'bogus_key'] },
+    { key: 'eye', score: 10, priority: 1, observation: '중복', signals: [], treatments: [] },
+    { key: 'wrinkle', score: 140, priority: 2, observation: '이마에 가로선 2줄.', signals: [{ label: '이마', state: '있음', note: '가로 대비' }], treatments: ['botox3'] },
+    { key: 'nope', score: 50, priority: 3, observation: 'x', signals: [], treatments: [] }
+  ],
+  routine: ['자외선 차단', '레티노이드 저농도'],
+  holdOff: ['울쎄라'],
+  extra: 'ignored'
+};
+
+await test('스키마를 어긴 응답도 형태를 강제한다', () => {
+  const n = normalizeAnalysis(RAW_ANALYSIS);
+  eq(n.areas.map(a => a.key), ['eye', 'wrinkle'], '허용 키만·중복 제거·순서 정렬');
+  eq(n.areas[1].score, 100, '점수 상한');
+  eq(n.areas[0].treatments, ['eye_filler'], '미지원 시술 키 제거');
+  eq(n.holdOff, ['울쎄라'], 'holdOff 유지');
+  ok(!('extra' in n), '알 수 없는 필드 제거');
+});
+
+await test('빈 응답도 깨지지 않는다', () => {
+  const n = normalizeAnalysis(null);
+  eq(n.areas, [], 'areas 빈 배열');
+  eq(n.apparentAge, null, '나이 없음');
+  eq(n.confidence, 'medium', '기본 신뢰도');
+});
+
+await test('프롬프트에 7개 부위 정의와 나이 참고가 들어간다', () => {
+  const p = buildAnalyzePrompt({ actualAge: 43 });
+  for (const k of ['eye(눈밑)', 'wrinkle', 'cheek', 'jaw', 'pore', 'tone', 'redness']) ok(p.includes(k), '누락: ' + k);
+  ok(/43세/.test(p), '실제 나이');
+  ok(/JSON/.test(p), 'JSON 요청');
+  const q = buildAnalyzePrompt({ actualAge: 200 });
+  ok(!/200세/.test(q), '범위 밖 나이는 무시');
+});
+
+await test('브라우저 계산값을 참고로 넣고 범위 밖은 버린다', () => {
+  const p = buildAnalyzePrompt({ localScores: { eye: 52, wrinkle: 70, cheek: 999, jaw: 'x', pore: 61, tone: 80 }, localAge: 47 });
+  ok(/eye 52/.test(p) && /pore 61/.test(p), '유효값 포함');
+  ok(!/999/.test(p) && !/jaw \d/.test(p), '범위 밖·비정상 제외');
+  ok(/외관 나이 47세/.test(p), '참고 나이');
+  ok(/15점 이상 벌어지는 부위/.test(p), '불일치 설명 지시');
+  const q = buildAnalyzePrompt({ localScores: { eye: 1 } });
+  ok(!/브라우저 픽셀 계산 참고값/.test(q), '부족하면 불포함');
+});
+
+await test('analyzeImage: 요청 형식·JSON 파싱·usage', async () => {
+  let seen = null;
+  mockFetch((url, init) => {
+    seen = { url, body: JSON.parse(init.body) };
+    return new Response(JSON.stringify({
+      candidates: [{ content: { parts: [{ text: JSON.stringify(RAW_ANALYSIS) }] } }],
+      usageMetadata: { promptTokenCount: 1100, candidatesTokenCount: 800, totalTokenCount: 1900 }
+    }), { status: 200 });
+  });
+  try {
+    const out = await analyzeImage({ apiKey: 'K', model: 'gemini-3.5-flash-lite', b64: IMG_B64, mime: 'image/jpeg', actualAge: 43 });
+    ok(seen.url.includes('/models/gemini-3.5-flash-lite:generateContent?key=K'), '엔드포인트');
+    eq(seen.body.generationConfig.responseMimeType, 'application/json', 'responseMimeType');
+    eq(seen.body.generationConfig.responseSchema.properties.areas.type, 'ARRAY', 'responseSchema');
+    eq(seen.body.contents[0].parts[1].inline_data.mime_type, 'image/jpeg', '이미지 part');
+    ok(/외관 관찰 도우미/.test(seen.body.systemInstruction.parts[0].text), '시스템 프롬프트');
+    eq(out.analysis.areas.length, 2, '정규화된 부위');
+    eq(out.tokens.total, 1900, '토큰 집계');
+    eq(out.model, 'gemini-3.5-flash-lite', '모델 기록');
+  } finally { restoreFetch(); }
+});
+
+await test('analyzeImage: 429 는 rate_limited', async () => {
+  mockFetch(() => new Response('{"error":{"code":429}}', { status: 429 }));
+  try {
+    let err = null;
+    try { await analyzeImage({ apiKey: 'K', b64: IMG_B64 }); } catch (e) { err = e; }
+    ok(err instanceof AnalyzeError, 'AnalyzeError');
+    eq(err.code, 'rate_limited', 'code');
+  } finally { restoreFetch(); }
+});
+
+await test('analyzeImage: 본문 없음은 no_text', async () => {
+  mockFetch(() => new Response(JSON.stringify({ candidates: [{ content: { parts: [] }, finishReason: 'SAFETY' }] }), { status: 200 }));
+  try {
+    let err = null;
+    try { await analyzeImage({ apiKey: 'K', b64: IMG_B64 }); } catch (e) { err = e; }
+    eq(err && err.code, 'no_text', 'code');
+  } finally { restoreFetch(); }
+});
+
+console.log('\n[index.js /api/analyze]');
+function postA(body, headers = {}) {
+  return new Request('https://worker.test/api/analyze', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', origin: 'https://uae-desk.github.io', 'cf-connecting-ip': '5.6.7.8', ...headers },
+    body: JSON.stringify(body)
+  });
+}
+const A_BODY = { image: IMG_DATAURL, mime: 'image/jpeg', consent: true, actualAge: 43 };
+
+await test('분석 성공: 200 + 부위 7개 + remaining 2', async () => {
+  const { env } = makeEnv();
+  mockFetch(() => new Response(JSON.stringify({
+    candidates: [{ content: { parts: [{ text: JSON.stringify(RAW_ANALYSIS) }] } }],
+    usageMetadata: { promptTokenCount: 1100, candidatesTokenCount: 800, totalTokenCount: 1900 }
+  }), { status: 200 }));
+  try {
+    const res = await worker.fetch(postA(A_BODY), env);
+    const d = await res.json();
+    eq(res.status, 200, 'status');
+    eq(d.ok, true, 'ok');
+    eq(d.analysis.areas[0].key, 'eye', '부위');
+    eq(d.meta.remaining, 2, 'remaining');
+    eq(d.meta.version, 'v29', 'version');
+    eq(res.headers.get('Access-Control-Allow-Origin'), 'https://uae-desk.github.io', 'CORS');
+  } finally { restoreFetch(); }
+});
+
+await test('금지어가 섞인 모델 응답은 서버에서 지운다', async () => {
+  const { env } = makeEnv();
+  const dirty = { ...RAW_ANALYSIS, summary: '피부과 전문의 진단이 필요한 질환은 아닙니다. 치료는 없습니다.' };
+  mockFetch(() => new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(dirty) }] } }] }), { status: 200 }));
+  try {
+    const d = await (await worker.fetch(postA(A_BODY), env)).json();
+    eq(findBanned(JSON.stringify(d.analysis)), [], '금지어 없음');
+    ok(/분석/.test(d.analysis.summary), '치환 확인');
+  } finally { restoreFetch(); }
+});
+
+await test('동의 없으면 400 consent_required', async () => {
+  const { env } = makeEnv();
+  const res = await worker.fetch(postA({ ...A_BODY, consent: false }), env);
+  eq(res.status, 400, 'status');
+  eq((await res.json()).code, 'consent_required', 'code');
+});
+
+await test('4회째 429 quota (1인 3회)', async () => {
+  const { env } = makeEnv();
+  mockFetch(() => new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(RAW_ANALYSIS) }] } }] }), { status: 200 }));
+  try {
+    for (let i = 0; i < 3; i++) eq((await worker.fetch(postA(A_BODY), env)).status, 200, `${i + 1}회 허용`);
+    const res = await worker.fetch(postA(A_BODY), env);
+    const d = await res.json();
+    eq(res.status, 429, 'status');
+    eq(d.code, 'quota', 'code');
+    ok(/브라우저 분석/.test(d.message), '폴백 안내');
+  } finally { restoreFetch(); }
+});
+
+await test('분석 전역 상한(ANALYZE_GLOBAL_DAILY)', async () => {
+  const { env } = makeEnv({ ANALYZE_GLOBAL_DAILY: '2' });
+  mockFetch(() => new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(RAW_ANALYSIS) }] } }] }), { status: 200 }));
+  try {
+    await worker.fetch(postA(A_BODY, { 'cf-connecting-ip': '1.1.1.1' }), env);
+    await worker.fetch(postA(A_BODY, { 'cf-connecting-ip': '2.2.2.2' }), env);
+    const res = await worker.fetch(postA(A_BODY, { 'cf-connecting-ip': '3.3.3.3' }), env);
+    eq(res.status, 429, 'status');
+    eq((await res.json()).code, 'budget', 'code');
+  } finally { restoreFetch(); }
+});
+
+await test('분석 지출 상한(DAILY_ANALYZE_CAP_USD)', async () => {
+  const { env } = makeEnv({ ANALYZE_GLOBAL_DAILY: '100', DAILY_ANALYZE_CAP_USD: '0.001', PRICE_PER_ANALYZE_USD: '0.0006' });
+  mockFetch(() => new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(RAW_ANALYSIS) }] } }] }), { status: 200 }));
+  try {
+    await worker.fetch(postA(A_BODY, { 'cf-connecting-ip': '1.1.1.1' }), env);
+    const res = await worker.fetch(postA(A_BODY, { 'cf-connecting-ip': '2.2.2.2' }), env);
+    eq(res.status, 429, 'status');
+    eq((await res.json()).code, 'spend', 'code');
+  } finally { restoreFetch(); }
+});
+
+await test('분석 실패는 502 + 환불', async () => {
+  const { env } = makeEnv();
+  mockFetch(() => new Response('{"error":{"message":"boom"}}', { status: 500 }));
+  try {
+    const res = await worker.fetch(postA(A_BODY), env);
+    eq(res.status, 502, 'status');
+    const d = await res.json();
+    eq(d.remaining, 3, '환불 후 remaining');
+    const q = await (await worker.fetch(new Request('https://worker.test/api/quota', { headers: { 'cf-connecting-ip': '5.6.7.8' } }), env)).json();
+    eq(q.analyzeRemaining, 3, 'peek 반영');
+  } finally { restoreFetch(); }
+});
+
+await test('분석 호출은 이미지 생성 무료 횟수를 깎지 않는다', async () => {
+  const { env } = makeEnv();
+  mockFetch(() => new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(RAW_ANALYSIS) }] } }] }), { status: 200 }));
+  try {
+    await worker.fetch(postA(A_BODY, { 'cf-connecting-ip': '9.9.9.9' }), env);
+    const q = await (await worker.fetch(new Request('https://worker.test/api/quota', { headers: { 'cf-connecting-ip': '9.9.9.9' } }), env)).json();
+    eq(q.remaining, 2, '생성 remaining 그대로');
+    eq(q.analyzeRemaining, 2, '분석 remaining만 감소');
+  } finally { restoreFetch(); }
+});
+
+await test('분석은 GET 으로 호출되지 않는다', async () => {
+  const { env } = makeEnv();
+  const res = await worker.fetch(new Request('https://worker.test/api/analyze'), env);
+  eq(res.status, 404, 'status');
+});
+
+await test('health 에 분석 모델·한도가 나온다', async () => {
+  const { env } = makeEnv();
+  const d = await (await worker.fetch(new Request('https://worker.test/health'), env)).json();
+  eq(d.version, 'v29', 'version');
+  eq(d.analyze.model, 'gemini-3.1-flash-lite', 'model');
+  eq(d.analyze.freePerDay, 3, 'freePerDay');
+  eq(d.analyze.spendCapUsd, 0.2, 'spendCap');
 });
 
 /* ── 결과 ───────────────────────────────────────────────────── */

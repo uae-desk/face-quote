@@ -24,7 +24,7 @@
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%231c1a1f'/%3E%3Ccircle cx='32' cy='30' r='13' fill='none' stroke='%23e7b9a4' stroke-width='3.4'/%3E%3Cpath d='M14 50h36' stroke='%23d9a48f' stroke-width='3.4' stroke-linecap='round'/%3E%3C/svg%3E">
 <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
-<link rel="stylesheet" href="style.css?v=28">
+<link rel="stylesheet" href="style.css?v=29">
 <script type="application/ld+json">
 {"@context":"https://schema.org","@type":"WebApplication","name":"얼굴나이 랩 — AI 얼굴 차트·시술 시세 참고 정보","applicationCategory":"LifestyleApplication","operatingSystem":"Any","url":"https://uae-desk.github.io/face-quote/","inLanguage":"ko","isAccessibleForFree":true,"offers":{"@type":"Offer","price":"0","priceCurrency":"KRW"},"description":"사진에서 브라우저 안에서만 계산한 신호로 7개 항목을 분석하고, 한국 평균 시세 기준 시술 견적·다운타임·유지기간을 정리하는 참고용 시뮬레이터. 의료기관·의사의 진단이 아닙니다."}
 </script>
@@ -39,7 +39,7 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="11" r="6.2"/><path d="M4 21h16" stroke-linecap="round"/></svg>
       </span>
       <span class="brand-text">얼굴나이 랩<small>DERM CHART · QUOTE</small></span>
-      <span class="ver-chip" id="verChip" title="배포 버전 — 새로고침하면 최신으로 바뀝니다">v28</span>
+      <span class="ver-chip" id="verChip" title="배포 버전 — 새로고침하면 최신으로 바뀝니다">v29</span>
     </a>
     <nav class="nav" id="nav" aria-label="주요 메뉴">
       <a href="#chart">AI 리포트</a>
@@ -284,7 +284,7 @@
         <div id="productCmp"></div>
         <div class="pickbar" id="pickBar" hidden></div>
         <p class="fine">가격은 <b>2026년 12월 9~10일 올리브영 공개 판매가·판매처 표시가</b>를 확인한 값이고, 쿠폰·카드할인·기획 구성에 따라 달라집니다. 결제 전에 판매처에서 다시 확인하세요. 이 페이지는 판매 수수료를 받지 않습니다. <b>본 페이지는 제휴 링크가 아닌 일반 정보 링크입니다.</b> 특정 판매처를 추천하지 않습니다.</p>
-        <p class="fine fine-net"><b>구매 링크 안내</b> — 버튼은 <b>올리브영 · 네이버 · 쿠팡 · 해외배송(올리브영 글로벌)</b> 네 가지입니다. 네이버는 통합검색이라 <b>가격비교에 쿠팡·11번가 등 다른 판매처 가격도 함께</b> 나옵니다. <b>쿠팡(한국)</b> 버튼은 <b>한국에서 로그인한 상태</b>에서만 열립니다 — 로그아웃 상태나 해외 인터넷(IP)에서는 상품·검색 주소가 <b>“요청하신 페이지의 사용권한이 없습니다”</b>로 막힙니다(쿠팡 보안 정책, 2026-12-10 확인). 아부다비에서는 <b>해외배송</b>이 실제로 열리고 결제는 미국 달러 기준이며, 영문 제품명으로 검색하므로 올리브영 글로벌에 없는 브랜드는 결과가 비어 있을 수 있습니다.</p>
+        <p class="fine fine-net"><b>구매 링크 안내</b> — 버튼은 <b>쿠팡 1개</b>입니다. 쿠팡 파트너스 제휴는 아직 승인 전이라 지금은 <b>제휴 링크가 아닌 일반 정보 링크</b>이며, 승인되면 이 자리 링크만 제휴 링크로 바뀝니다. 쿠팡은 <b>한국에서 로그인한 상태</b>에서만 열리고, 로그아웃·해외 인터넷(IP)에서는 <b>“요청하신 페이지의 사용권한이 없습니다”</b>로 막힙니다.</p>
       </section>
 
       <!-- 홈케어 대안 -->
@@ -379,7 +379,7 @@
           <p>볼과 이마의 붉은기(R-G)와 색 불균일 폭을 재서 색소·홍조 항목으로 환산합니다. 이 신호를 점수로 바꿔 외관 나이와 우선순위를 정합니다.</p>
         </article>
       </div>
-      <p class="how-fine">사진에서 계산할 수 있는 신호만 쓰는 참고용 시뮬레이션이며 의료적 진단·처방이 아닙니다. 실제 시술 적합성은 반드시 의료기관 대면 상담으로 확인하세요.</p>
+      <p class="how-fine">사진에서 계산할 수 있는 신호만 쓰는 참고용 시뮬레이션이며 의료적 진단·처방이 아닙니다. 실제 시술 적합성은 반드시 의료기관 대면 상담으로 확인하세요. <b>AI 정밀 분석</b>은 이 계산과 별개로 AI가 사진을 직접 보고 부위별 특징을 정리한 것으로, 같은 참고용입니다.</p>
     </div>
   </section>
 
@@ -388,7 +388,7 @@
     <div class="wrap">
       <div class="note-card">
         <h2>사진은 어디로 가나요</h2>
-        <p>업로드한 사진은 <strong>기본 분석·보정 단계에서</strong> 서버로 전송되거나 저장되지 않습니다. 분석과 보정 시뮬레이션은 모두 이 브라우저 안에서(HTML5 Canvas) 처리되고, 새로고침하면 사진과 결과가 사라집니다. 다만 화면의 <strong>AI 시술 시뮬레이션</strong> 버튼을 직접 누를 때만, 그 한 장이 결과 이미지를 만들기 위해 AI 제공자(Google Gemini)로 전송됩니다. 저희는 그 사진을 따로 저장하지 않으며, 생성된 이미지도 브라우저 안에만 남습니다. 얼굴 인식 모델 파일은 공개 CDN에서 내려받으며, 그 요청에는 사진이 포함되지 않습니다.</p>
+        <p>업로드한 사진은 <strong>기본 분석·보정 단계에서</strong> 서버로 전송되거나 저장되지 않습니다. 분석과 보정 시뮬레이션은 모두 이 브라우저 안에서(HTML5 Canvas) 처리되고, 새로고침하면 사진과 결과가 사라집니다. 다만 화면의 <strong>AI 시술 시뮬레이션</strong>이나 <strong>AI 정밀 분석</strong> 버튼을 직접 누를 때만, 그 한 장이 결과를 만들기 위해 AI 제공자(Google Gemini)로 전송됩니다. 저희는 그 사진을 따로 저장하지 않으며, 생성된 이미지도 브라우저 안에만 남습니다. 얼굴 인식 모델 파일은 공개 CDN에서 내려받으며, 그 요청에는 사진이 포함되지 않습니다. 두 기능은 하루 사용 횟수 상한이 있고, 동의를 체크해야만 전송됩니다.</p>
         <h2>보정과 견적을 어떻게 보면 되나요</h2>
         <p>보정은 얼굴 윤곽 안쪽 피부에만 적용하고, 눈동자·눈썹·입술은 건드리지 않습니다. 시술 후 이미지는 상상도이며 실제 결과가 아닙니다. 견적은 한국 평균 시장가를 기준으로 한 참고 금액으로, 병원·장비·횟수에 따라 달라집니다. 이 페이지는 특정 병원을 추천하거나 예약을 알선하지 않습니다.</p>
         <h2>AI로 만들었다는 걸 어떻게 알 수 있나요</h2>
@@ -419,7 +419,8 @@
 </footer>
 
 <script>window.FACE_QUOTE_AI={workerUrl:'https://face-quote-ai.uae-desk.workers.dev'};</script>
-<script src="ai/ai-mode.js?v=28"></script>
-<script src="app.js?v=28"></script>
+<script src="ai/ai-mode.js?v=29"></script>
+<script src="ai/vision.js?v=29"></script>
+<script src="app.js?v=29"></script>
 </body>
 </html>

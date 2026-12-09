@@ -5,8 +5,9 @@
 
    엔드포인트
      GET  /health          상태·모델·오늘 사용량(익명)
-     GET  /api/quota       이 방문자의 남은 무료 횟수
+     GET  /api/quota       이 방문자의 남은 무료 횟수(생성+분석)
      POST /api/simulate    { image, mime?, treatments[], intensity?, consent:true }
+     POST /api/analyze     { image, mime?, consent:true, actualAge? }  ← v29 비전 AI 관찰 분석
      GET  /api/stats       관리자 전용 (Authorization: Bearer ADMIN_TOKEN)
 
    비용 폭탄 방어 (4중)
@@ -15,11 +16,18 @@
      3. 전체 1일 지출 상한 USD (DAILY_SPEND_CAP_USD, 기본 $4 = 약 5,300원)
      4. 분당 버스트 제한 (선택, wrangler ratelimits 바인딩 BURST)
    실패한 호출은 /refund 로 사용량을 되돌린다.
+
+   /api/analyze 는 별도 카운터·별도 상한을 쓴다(생성 한도를 잠식하지 않음).
+     1. IP당 1일 3회 (ANALYZE_FREE_PER_DAY)
+     2. 전체 1일 50회 (ANALYZE_GLOBAL_DAILY)
+     3. 전체 1일 분석 지출 상한 $0.20 (DAILY_ANALYZE_CAP_USD) = 약 260원
+   단가가 1/100 수준이라 상한을 빡빡하게 잡아도 실사용자에게 넉넉하다.
    ───────────────────────────────────────────────────────────── */
 
 import { buildPrompt, normalizeTreatments, TREATMENT_KEYS } from './prompt.js';
 import { editImage, priceOf, ProviderError } from './providers.js';
 import { Quota, dayKeyDubai, hashIp, nextResetIso } from './quota.js';
+import { analyzeImage, AnalyzeError, DEFAULT_ANALYZE_MODEL } from './vision.js';
 
 export { Quota };
 
@@ -32,6 +40,18 @@ function envInt(v, d) {
 function envNum(v, d) {
   const n = parseFloat(v);
   return Number.isFinite(n) ? n : d;
+}
+
+/* v29 분석 설정 — 이미지 생성과 분리된 단가·한도 */
+function analyzeConfig(env) {
+  return {
+    model: String(env.ANALYZE_MODEL || DEFAULT_ANALYZE_MODEL).trim(),
+    apiKey: env.GEMINI_API_KEY || env.GOOGLE_API_KEY || env.API_KEY || '',
+    freePerDay: envInt(env.ANALYZE_FREE_PER_DAY, 3),
+    globalDaily: envInt(env.ANALYZE_GLOBAL_DAILY, 50),
+    priceUsd: envNum(env.PRICE_PER_ANALYZE_USD, 0.0031),
+    spendCapUsd: envNum(env.DAILY_ANALYZE_CAP_USD, 0.2)
+  };
 }
 
 /* ── 비율(aspect ratio) 처리 ───────────────────────────────────
@@ -221,6 +241,7 @@ export default {
       if (path === '/api/quota') return await handleQuota(request, env);
       if (path === '/api/stats') return await handleStats(request, env);
       if (path === '/api/simulate' && request.method === 'POST') return await handleSimulate(request, env);
+      if (path === '/api/analyze' && request.method === 'POST') return await handleAnalyze(request, env);
       return fail('not_found', '없는 경로입니다', 404, request, env);
     } catch (err) {
       console.error('unhandled', err && err.stack);
@@ -233,16 +254,25 @@ export default {
 
 async function handleHealth(request, env) {
   const cfg = providerConfig(env);
+  const acfg = analyzeConfig(env);
   const stats = await quotaCall(env, '/stats').catch(() => null);
   return json({
     ok: true,
+    version: 'v29',
     provider: cfg.provider,
     model: cfg.model,
     pricePerImageUsd: cfg.priceUsd,
     freePerDay: envInt(env.FREE_PER_DAY, 2),
     defaultIntensity: resolveIntensity(null, env),
     aspectRatio: String(env.ASPECT_RATIO || 'auto'),
-    today: stats ? { generated: stats.t, spendUsd: stats.s, day: stats.d } : null
+    analyze: {
+      model: acfg.model,
+      pricePerCallUsd: acfg.priceUsd,
+      freePerDay: acfg.freePerDay,
+      globalDaily: acfg.globalDaily,
+      spendCapUsd: acfg.spendCapUsd
+    },
+    today: stats ? { generated: stats.t, spendUsd: stats.s, analyzed: stats.at || 0, analyzeSpendUsd: stats.as || 0, day: stats.d } : null
   }, 200, request, env);
 }
 
@@ -252,12 +282,18 @@ async function handleQuota(request, env) {
   const ip = request.headers.get('cf-connecting-ip') || 'unknown';
   const salt = env.IP_SALT || 'face-quote';
   const ipHash = await hashIp(ip, salt);
-  const st = await quotaCall(env, '/peek', { ip: ipHash, freePerDay: envInt(env.FREE_PER_DAY, 2) });
+  const freePerDay = envInt(env.FREE_PER_DAY, 2);
+  const acfg = analyzeConfig(env);
+  const st = await quotaCall(env, '/peek', { ip: ipHash, freePerDay });
+  const ana = await quotaCall(env, '/peek_a', { ip: ipHash, freePerDay: acfg.freePerDay });
   return json({
     ok: true,
     remaining: st.remaining,
-    freePerDay: envInt(env.FREE_PER_DAY, 2),
-    resetAt: st.resetAt || nextResetIso()
+    freePerDay,
+    analyzeRemaining: ana.remaining,
+    analyzeFreePerDay: acfg.freePerDay,
+    resetAt: st.resetAt || ana.resetAt || nextResetIso(),
+    version: 'v29'
   }, 200, request, env);
 }
 
@@ -271,7 +307,6 @@ async function handleStats(request, env) {
   const stats = await quotaCall(env, '/stats');
   return json({ ok: true, day: dayKeyDubai(), ...stats }, 200, request, env);
 }
-
 /* ── simulate ───────────────────────────────────────────────── */
 
 async function handleSimulate(request, env) {
@@ -385,5 +420,105 @@ async function handleSimulate(request, env) {
       ? 'AI가 결과 이미지를 만들지 못했습니다. 다른 사진으로 시도해 주세요.'
       : 'AI 시뮬레이션에 실패했습니다. 잠시 후 다시 시도해 주세요.';
     return json({ ok: false, code, message, remaining: reserve.remaining }, 502, request, env);
+  }
+}
+
+/* ── analyze (v29 · 비전 AI 관찰) ─────────────────────────────
+   이미지 생성(/api/simulate)과 완전히 분리된 경로다.
+   - 입력: 640px 이하 JPEG 권장(프론트가 줄여서 보낸다). 상한만 강제.
+   - 한도: IP당 3회/일, 전체 50회/일, 지출 $0.20/일 (기본값)
+   - 실패는 과금하지 않는다(환불).
+   ───────────────────────────────────────────────────────────── */
+
+async function handleAnalyze(request, env) {
+  const len = parseInt(request.headers.get('content-length') || '0', 10);
+  const maxBody = envInt(env.MAX_ANALYZE_BODY_BYTES, 1_200_000);
+  if (len > maxBody) return fail('too_large', '요청이 너무 큽니다', 413, request, env);
+
+  const ip = request.headers.get('cf-connecting-ip') || 'unknown';
+  if (env.BURST) {
+    try {
+      const { success } = await env.BURST.limit({ key: `ana:${ip}` });
+      if (!success) return fail('burst', '잠시 후 다시 시도해 주세요', 429, request, env);
+    } catch (_) { /* 바인딩 오류는 무시 */ }
+  }
+
+  let body;
+  try { body = await request.json(); } catch (_) {
+    return fail('bad_json', 'JSON 본문이 필요합니다', 400, request, env);
+  }
+
+  if (body.consent !== true) {
+    return fail('consent_required', '사진 사용(본인 또는 동의받은 사진) 동의가 필요합니다', 400, request, env);
+  }
+
+  let img;
+  try { img = parseImage(body.image, body.mime); } catch (_) {
+    return fail('bad_image', '사진 데이터를 읽을 수 없습니다', 400, request, env);
+  }
+  if (!/^image\/(jpeg|png|webp)$/.test(img.mime)) {
+    return fail('bad_mime', 'JPG·PNG·WebP만 지원합니다', 415, request, env);
+  }
+  const maxBytes = envInt(env.MAX_ANALYZE_BYTES, 600_000);
+  if (img.bytes > maxBytes) {
+    return fail('image_too_large', `분석용 사진은 ${Math.round(maxBytes / 1000)}KB 이하로 줄여 주세요`, 413, request, env, { bytes: img.bytes });
+  }
+
+  const cfg = analyzeConfig(env);
+  if (!cfg.apiKey) return fail('no_key', '서버에 API 키가 설정되지 않았습니다', 500, request, env);
+
+  const salt = env.IP_SALT || 'face-quote';
+  const ipHash = await hashIp(ip, salt);
+  const reserve = await quotaCall(env, '/reserve_a', {
+    ip: ipHash,
+    freePerDay: cfg.freePerDay,
+    globalBudget: cfg.globalDaily,
+    priceUsd: cfg.priceUsd,
+    spendCapUsd: cfg.spendCapUsd
+  });
+
+  if (!reserve.ok) {
+    const message = reserve.reason === 'quota'
+      ? `오늘 AI 정밀 분석(${cfg.freePerDay}회)을 모두 사용했습니다. 위 리포트는 브라우저 분석 결과이니 그것으로 봐 주세요.`
+      : '오늘 AI 정밀 분석 한도가 모두 소진되었습니다. 위 리포트는 브라우저 분석 결과입니다.';
+    return json({ ok: false, code: reserve.reason, message, remaining: 0, resetAt: reserve.resetAt }, 429, request, env);
+  }
+
+  const actualAge = Number(body.actualAge);
+  try {
+    const out = await analyzeImage({
+      apiKey: cfg.apiKey,
+      model: cfg.model,
+      b64: img.b64,
+      mime: img.mime,
+      actualAge: Number.isFinite(actualAge) ? actualAge : undefined,
+      note: typeof body.note === 'string' ? body.note : ''
+    });
+
+    return json({
+      ok: true,
+      analysis: out.analysis,
+      meta: {
+        model: out.model,
+        ms: out.ms,
+        tokens: out.tokens,
+        remaining: reserve.remaining,
+        resetAt: reserve.resetAt,
+        version: 'v29'
+      }
+    }, 200, request, env);
+  } catch (err) {
+    const refund = await quotaCall(env, '/refund_a', { ip: ipHash, priceUsd: cfg.priceUsd, freePerDay: cfg.freePerDay }).catch(() => null);
+    const left = refund && typeof refund.remaining === 'number' ? refund.remaining : reserve.remaining;
+
+    const ae = err instanceof AnalyzeError ? err : null;
+    const code = ae ? ae.code : 'analyze_failed';
+    const detail = ae ? ae.detail : String(err && err.message).slice(0, 300);
+    console.error('analyze_failed', cfg.model, code, detail);
+
+    const message = code === 'rate_limited'
+      ? 'AI 분석 요청이 잠시 몰렸습니다. 1~2분 뒤 다시 시도해 주세요.'
+      : 'AI 정밀 분석에 실패했습니다. 잠시 후 다시 시도해 주세요.';
+    return json({ ok: false, code, message, remaining: left }, 502, request, env);
   }
 }

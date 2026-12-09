@@ -632,7 +632,8 @@ canvas{display:block}
 .cmp-row.r-more button{width:100%;border:0;background:none;font-family:inherit;font-size:9.6px;font-weight:700;
   color:var(--rose);cursor:pointer;padding:1px 0;text-align:left}
 .cmp-row.r-link .cmp-c{padding:0 5px 6px}
-.cmp-links{display:grid;grid-template-columns:1fr 1fr;gap:3px;width:100%}
+.cmp-links{display:flex;gap:3px;width:100%}
+.cmp-links a{flex:1}
 .cmp-links a sup{font-size:6.6px;font-weight:800;color:var(--muted-2);margin-left:1px;vertical-align:super;letter-spacing:0}
 .cmp-links a{display:inline-flex;align-items:center;justify-content:center;gap:1px;font-size:8.8px;font-weight:700;color:var(--ink-2);
   text-decoration:none;border:1px solid var(--line-2);border-radius:6px;padding:3px 2px;background:#fdfaf6;white-space:nowrap}
