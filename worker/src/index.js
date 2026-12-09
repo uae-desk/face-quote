@@ -492,7 +492,9 @@ async function handleAnalyze(request, env) {
       b64: img.b64,
       mime: img.mime,
       actualAge: Number.isFinite(actualAge) ? actualAge : undefined,
-      note: typeof body.note === 'string' ? body.note : ''
+      note: typeof body.note === 'string' ? body.note : '',
+      localScores: body.localScores && typeof body.localScores === 'object' ? body.localScores : undefined,
+      localAge: Number.isFinite(Number(body.localAge)) ? Number(body.localAge) : undefined
     });
 
     return json({

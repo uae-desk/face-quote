@@ -1,6 +1,14 @@
 # AI 시뮬레이션 켜는 순서 (1 → 2 → 3)
 
-> **지금 상태 (2026-12-09 밤, v26): AI 기능이 라이브에 켜져 있습니다.**
+> **v29 (2026-12-10): AI '정밀 분석'이 추가되었습니다.**
+> `POST /api/analyze` — 사진 한 장을 Gemini `gemini-3.1-flash-lite`에 보내 **7개 부위 관찰·외관 나이·맞춤 시술**을 JSON으로 받습니다.
+> 이미지 생성과 **다른 카운터**를 씁니다: IP당 3회/일, 전체 50회/일, 지출 상한 $0.20/일.
+> 실호출 확인: 1회 5초 안팎, 입력 2,500~2,700 · 출력 1,600 토큰. 무료 등급에서는 과금 $0, 유료 환산 시 약 4원.
+> 환경 변수: `ANALYZE_MODEL`, `ANALYZE_FREE_PER_DAY`, `ANALYZE_GLOBAL_DAILY`, `DAILY_ANALYZE_CAP_USD`, `PRICE_PER_ANALYZE_USD`, `MAX_ANALYZE_BYTES`.
+> 의료법 위험 단어(진단·처방·질환·치료·의사·전문의·진료·병명)는 시스템 프롬프트와 `src/legal.js` 후처리 **2중**으로 막고 테스트로 검증합니다.
+> 예시 사진은 `assets/ai-sample.json`(미리 생성한 분석)을 그대로 보여 주므로 호출 비용이 없습니다.
+
+> **이전 상태 (2026-12-09 밤, v26): AI 시뮬레이션이 라이브에 켜져 있습니다.**
 > `https://uae-desk.github.io/face-quote/` 상단 칩 `v26`, Flash 모델 1장 88원, 1인 하루 1회,
 > 하루 선착순 10명($0.80 상한). 끄려면 `index.html`의 `window.FACE_QUOTE_AI` 줄을 지우면 됩니다.
 
