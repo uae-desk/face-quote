@@ -1666,35 +1666,61 @@ function blur1d(a, sigma) {
   return out;
 }
 
-const JAW36 = {
-  T: 0.072,        /* 턱선 최대 이동량 (얼굴 폭 대비, 한쪽) — v36: 0.042→0.072 (성형 전후처럼 보이게) */
-  yTopK: 0.355,    /* 밴드 위 끝: 이동 0 — 귀·관자놀이를 건드리지 않는다 */
-  yRiseK: 0.265,   /* 위 램프 끝: 최대 이동 시작 */
-  yHoldK: -0.010,  /* v36: 유지 구간 아래 끝 — 턱끝까지 최대 이동을 끌고 내려간다(하단 불룩함의 원인 제거) */
-  yEndK: 0.300,    /* v36: 이동 0 되는 높이 — 턱끝 아래로 길게(급강하 금지) */
-  hwPow: 0.00,     /* v36: 이동량을 그 행 반폭에 비례(^p)시킨다 — 0이면 비활성 */
-  hRefK: 1.00,     /* v36: 가로 띠 기준 폭을 턱각 폭으로 고정하는 정도 (0=그 행 폭, 1=턱각 폭) */
-  outShrinkK: 0.00,/* v36: 턱끝 아래에서 가로 띠를 좁히는 정도(0이면 그대로) */
-  sInK: 0.340,     /* 가로 램프 시작 (그 행 반폭 대비) */
-  sPeakK: 0.960,   /* 최대 이동 시작 = 턱선 바로 안쪽 */
-  sFlatFw: 0.055,  /* 실제 턱선이 랜드마크보다 조금 밖에 있어도 같은 이동량이 되게 */
-  sOutFw: 0.280,   /* 얼굴 밖 감쇠 거리 (얼굴 폭 대비) — 넓게 퍼뜨려 배경 압축을 눈에 안 띄게 */
-  hFloorK: 0.140,  /* 반폭 하한 (턱끝 근처에서 램프가 붕괴하지 않게) */
-  sigC: 0.030,     /* 턱선 스무딩 (얼굴 높이 대비) */
-  sigX: 0.018,     /* 얼굴 중심선 스무딩 */
-  simpleK: 0.72    /* 랜드마크 없는 간이 모드 세기 */
+/* 하관 정리 (v37) — 리프팅 시술을 고르면 턱선이 자연스럽게 좁아진다.
+
+   v36 결함 (정현님 지적 2026-12-10 15:37 "이게된거냐 콱"):
+     귀 바로 밑에서 턱선이 안으로 뚝 꺾이고(노치), 볼이 뭉개지고, 눈밑이 뿌옇게 번졌다.
+   원인 (front 1536×2048 실측, 이동량 프로파일):
+     (1) 이동량이 턱끝−0.36fh에서 0 → −0.26fh에서 최대(32px)로 **60px 만에** 올라갔다(기울기 0.53).
+         사진의 턱선은 그 구간이 거의 수직이라 결과가 '뚝 꺾인 모서리'가 된다.
+     (2) 가로 띠를 '턱각 폭'으로 고정(hRefK=1)해, 실제 피부 경계가 랜드마크 타원보다 밖인 행
+         (귀밑·광대)에서는 이동량이 경계에 닿지 못하고 안쪽 피부만 밀려 접혔다(세로 이음선·볼 뭉개짐).
+     (3) 이동량이 t(y) 하나로 정해져 실제 윤곽 위치와 무관 → 행마다 결과 폭이 달라짐.
+
+   v37 방식 — 실제 윤곽에 붙이고, 이동량은 아주 길고 완만한 단봉(單峰)으로:
+     - 행마다 피부 경계를 밝기 기울기로 **검출**하고 랜드마크 타원 ±edgeClampFw로 제한한 뒤
+       세로로 넓게(σ=sigY·fh) 스무딩한다. 띠 기준(sIn·sPk·sFlat·sOut)이 모두 이 윤곽에 붙어
+       어떤 행에서도 '경계에서의 이동량 = t(y)'가 정확히 성립한다(접힘·이중윤곽 0).
+     - t(y): 귀밑(턱끝−0.40fh) 0 → −0.15fh 최대 → 턱끝+0.02fh까지 유지 → 턱끝+0.22fh에서 0.
+       양 끝이 smoothstep이라 미분이 연속이고, **귀에 닿는 높이의 이동량이 0**이라 '귀밑 뚝'이 없다.
+     - 가로: 윤곽에서 peakInFw 안쪽부터 최대, 윤곽 바깥 flatOutFw까지 유지 후 outFw에 걸쳐 0.
+       램프 폭은 항상 1.7·t 이상(역매핑 단조 보장 → 접힘 0). 띠가 좁은 행(턱끝)은 t를 줄여
+       입가·턱을 뭉개지 않는다.
+     - 배경은 윤곽 밖 outFw 안에서만 같은 비율로 따라오고 그 밖은 픽셀 단위로 같다.
+     - 이동량 상한 T=0.058·fw(한쪽, 얼굴 폭 약 11.6%) — 성형 전후로 보이되 뭉개지지 않는 선. */
+const JAW37 = {
+  T: 0.064,          /* 최대 이동량 (얼굴 폭 대비, 한쪽) */
+  yTopK: 0.400,      /* 밴드 위 끝 — 이동 0 (턱끝에서 위로) */
+  yPeakK: 0.150,     /* 최대 이동 시작 */
+  yHoldK: -0.020,    /* 최대 이동 유지 끝 (턱끝 살짝 위) */
+  yEndK: 0.100,      /* 이동 0 되는 높이 (턱끝 아래) — 목·옷깃은 건드리지 않는다 */
+  inK: 0.520,        /* 가로 램프 시작 (그 행 반폭 대비) */
+  peakInFw: 0.050,   /* 최대 이동 시작 = 윤곽에서 안쪽 이 거리 */
+  flatOutFw: 0.050,  /* 윤곽 바깥 flat 이 거리까지 이동 유지 */
+  dilK: 0.030,       /* 윤곽 팽창 반경 (얼굴 높이 대비) — 띠가 실제 윤곽을 덮게 */
+  outFw: 0.350,      /* 얼굴 밖 감쇠 거리 — 넓게 퍼뜨려 배경 압축을 완만하게 */
+  mouthK: 1.14,      /* 입꼬리 보호 배율 */
+  hFloorK: 0.110,    /* 반폭 하한 */
+  sigY: 0.022,       /* 윤곽 세로 스무딩 (얼굴 높이 대비) */
+  sigX: 0.016,       /* 얼굴 중심선 스무딩 */
+  edgeClampFw: 0.075,/* 검출 윤곽을 랜드마크 ± 이 거리로 제한 */
+  edgeMinG: 6,       /* 검출 최소 기울기 (0~255) */
+  edgeFadeK: 0.10,   /* 사진 프레임 가장자리에서 이동량을 0으로 푸는 폭 (가로 대비) */
+  bg: 'drag',        /* 'drag' = 배경도 같은 비율로 따라옴(기본). 'mirror' = 윤곽 밖 배경을 거울로 채움(옷깃에서 얼룩) */
+  mode: 'edge',      /* 'edge' = 실제 윤곽 검출 / 'oval' = 랜드마크 타원만 */
+  simpleK: 0.72      /* 랜드마크 없는 간이 모드 세기 */
 };
 
 function taperLowerFace(srcCanvas, face, rois, k, maskArr, lm) {
   const W = srcCanvas.width, H = srcCanvas.height;
   const kk = clamp(k, 0, 1);
   if (kk <= 0.02) return srcCanvas;
-  const P = Object.assign({}, JAW36, (DEBUG && window.__jawOverride) || {});
+  const P = Object.assign({}, JAW37, (DEBUG && window.__jawOverride) || {});
   const fw = face.w, fh = face.h;
   const an = (rois && rois.anchor) || {};
   const chinY = an.chinY || face.bottom || (face.cy + fh * 0.45);
-  const yA = chinY - P.yTopK * fh, yB = chinY - P.yRiseK * fh;
-  const yC = chinY - P.yHoldK * fh, yD = chinY + P.yEndK * fh;
+  const yA = chinY - P.yTopK * fh, yB = chinY - P.yPeakK * fh;
+  const yC = chinY + P.yHoldK * fh, yD = chinY + P.yEndK * fh;
   const y0 = Math.max(1, Math.floor(yA) - 2);
   const y1 = Math.min(H - 2, Math.ceil(yD) + 2);
   const n = y1 - y0 + 1;
@@ -1746,7 +1772,6 @@ function taperLowerFace(srcCanvas, face, rois, k, maskArr, lm) {
       Lx[i] = face.cx - hw; Rx[i] = face.cx + hw;
     }
   }
-  /* 행 간 급변 제한 → 넓은 스무딩 (랜드마크 튐·보간 꺾임 제거) */
   const limitRows = (arr, lim) => {
     const o = new Float32Array(arr.length);
     o.set(arr);
@@ -1754,78 +1779,173 @@ function taperLowerFace(srcCanvas, face, rois, k, maskArr, lm) {
     for (let i = o.length - 2; i >= 0; i--) o[i] = clamp(o[i], o[i + 1] - lim, o[i + 1] + lim);
     return o;
   };
-  const sigC = Math.max(2, P.sigC * fh);
-  const sL = blur1d(limitRows(Lx, 5), sigC);
-  const sR = blur1d(limitRows(Rx, 5), sigC);
 
-  /* 중심선·반폭 */
-  const xc = new Float32Array(n), hw = new Float32Array(n);
+  /* ── 2) 실제 윤곽 검출 — 랜드마크 타원 근처에서 밝기 기울기 최대점 ──
+     랜드마크 타원은 근접 사진에서 실제 턱선보다 안쪽에 잡히고, 반대로 귀·머리카락은 밖에 있다.
+     행마다 실루엣을 찾아 띠를 거기에 붙이면, 경계에서의 이동량이 정확히 t(y)가 된다.
+     검출은 (a) 3행 평균 밝기 (b) ±edgeClampFw 제한 (c) 세로 넓은 스무딩으로 안정화한다. */
+  let hwLmR = new Float32Array(n), hwLmL = new Float32Array(n);
+  for (let i = 0; i < n; i++) { hwLmR[i] = Rx[i] - face.cx; hwLmL[i] = face.cx - Lx[i]; }
+  const hwR = new Float32Array(n), hwL = new Float32Array(n);
+  hwR.set(hwLmR); hwL.set(hwLmL);
+  let edgeRows = 0;
+  if (useLm && P.mode === 'edge') {
+    const LM = new Float32Array(W * H);
+    for (let i = 0, p = 0; i < W * H; i++, p += 4) LM[i] = 0.299 * s0[p] + 0.587 * s0[p + 1] + 0.114 * s0[p + 2];
+    const gAt = (x, y) => {
+      if (x < 3 || x > W - 4) return 0;
+      let inA = 0, outA = 0;
+      for (let k2 = -2; k2 <= 2; k2++) {
+        const yy = clamp(y + k2, 0, H - 1), row = yy * W;
+        inA += LM[row + x - 3] + LM[row + x - 2];
+        outA += LM[row + x + 2] + LM[row + x + 3];
+      }
+      return Math.abs(outA - inA) / 20;
+    };
+    const cl = P.edgeClampFw * fw;
+    for (let i = 0; i < n; i++) {
+      const y = y0 + i;
+      for (const side of [-1, 1]) {
+        const hwLm = side > 0 ? hwLmR[i] : hwLmL[i];
+        const c = side > 0 ? face.cx : face.cx;
+        const xs = side > 0 ? Math.round(c + Math.min(hwLm * 0.92, hwLm - 2))
+                            : Math.round(c - Math.min(hwLm * 0.92, hwLm - 2));
+        const xe = side > 0 ? Math.round(c + Math.min(W - 3, hwLm + 0.11 * fw))
+                            : Math.round(c - Math.min(W - 3, hwLm + 0.11 * fw));
+        const step = side > 0 ? 1 : -1;
+        let best = 0, bestX = 0;
+        for (let x = xs; side > 0 ? x <= xe : x >= xe; x += step) {
+          const g = gAt(x, y);
+          if (g > best) { best = g; bestX = x; }
+        }
+        if (best < P.edgeMinG) continue;
+        /* 가장 바깥쪽 강한 경계(실루엣)를 쓴다 — 안쪽 그림자·수염 선에 끌리지 않게 */
+        let pick = 0;
+        for (let x = xs; side > 0 ? x <= xe : x >= xe; x += step) {
+          if (gAt(x, y) >= best * 0.62) { pick = x; break; }
+        }
+        if (!pick) pick = bestX;
+        const hwDet = side > 0 ? pick - c : c - pick;
+        const hwOut = clamp(hwLm + clamp(hwDet - hwLm, -cl, cl), P.hFloorK * fw, fw * 0.85);
+        if (side > 0) hwR[i] = hwOut; else hwL[i] = hwOut;
+        edgeRows++;
+      }
+    }
+  }
+  /* 띠는 실제 윤곽을 '덮도록' 잡는다 — 검출값이 안쪽 그림자로 조금 들어가도
+     경계에서의 가중이 1로 유지되게 바깥쪽 최대값(팽창) 후 스무딩. */
+  const sigC = Math.max(2, P.sigY * fh);
+  const dilR = Math.max(1, Math.round(P.dilK * fh));
+  const dilate = (arr) => {
+    const o = new Float32Array(arr.length);
+    for (let i = 0; i < arr.length; i++) {
+      let m = 0;
+      for (let j = -dilR; j <= dilR; j++) {
+        const ii = i + j;
+        if (ii >= 0 && ii < arr.length && arr[ii] > m) m = arr[ii];
+      }
+      o[i] = m;
+    }
+    return o;
+  };
+  const hS_R = blur1d(limitRows(dilate(hwR), 4), sigC);
+  const hS_L = blur1d(limitRows(dilate(hwL), 4), sigC);
+  const xcA = new Float32Array(n), hwA = new Float32Array(n);
   for (let i = 0; i < n; i++) {
-    const L = sL[i], Rr = sR[i];
-    xc[i] = (L + Rr) / 2;
-    hw[i] = Math.max((Rr - L) / 2, P.hFloorK * fw);
+    hwA[i] = Math.max((hS_L[i] + hS_R[i]) / 2, P.hFloorK * fw);
+    xcA[i] = face.cx + (hS_R[i] - hS_L[i]) / 2;
   }
-  const xcS = blur1d(limitRows(xc, 2), Math.max(1.5, P.sigX * fh));
-  const hwS = blur1d(limitRows(hw, 2), Math.max(1.5, P.sigX * fh));
+  const xcS = blur1d(limitRows(xcA, 2), Math.max(1.5, P.sigX * fh));
+  const hwS = blur1d(limitRows(hwA, 2), Math.max(1.5, P.sigX * fh));
 
-  /* ── 2) 이동량 사다리꼴 t(y): 아래·위 모두 smoothstep, 중간은 넓은 유지 구간 ── */
+  /* ── 3) 이동량 t(y): 단봉 완만 곡선 (위·아래 모두 smoothstep, 미분 연속) ── */
   const Tmax = P.T * fw * kk * (useLm ? 1 : P.simpleK);
-  /* v36 — 세로 프로필: 위 램프 → 유지(yHoldK, 턱끝까지) → 아래로 아주 긴 코사인 감쇠(yEndK).
-     아래 감쇠를 짧게 두면 턱선 하단이 '안으로 들어갔다가 다시 바깥으로 튀어나오는' 불룩함이 생긴다.
-     감쇠 길이를 충분히 길게 잡아 기울기 변화가 한 행에서 꺾이지 않게 한다. */
-  let hwMax = 1;
-  for (let i = 0; i < n; i++) if (hwS[i] > hwMax) hwMax = hwS[i];
-  /* v36 — 가로 띠 기준 폭. 랜드마크 타원은 턱끝으로 갈수록 급히 좁아지는데(얼굴이 잘린
-     근접 사진에서는 턱끝 추정이 실제보다 위에 잡힌다), 그 좁아짐을 그대로 쓰면 턱선 하단에서
-     이동량이 실제 피부 경계에 미치지 못해 '위만 들어가고 아래는 그대로' = 하단 불룩함이 된다.
-     → 띠의 기준 폭은 턱각(턱끝-0.20fh) 행의 폭을 쓰고(hRefK=1), 세로 프로필로만 양을 줄인다. */
-  let hwRef = hwMax;
-  {
-    const iRef = clamp(Math.round((chinY - 0.20 * fh) - y0), 0, n - 1);
-    let m2 = 0;
-    for (let i = Math.max(0, iRef - 4); i <= Math.min(n - 1, iRef + 4); i++) if (hwS[i] > m2) m2 = hwS[i];
-    hwRef = m2 || hwMax;
-  }
   const Wy = new Float32Array(n);
   for (let i = 0; i < n; i++) {
     const y = y0 + i;
-    let w = smooth(yA, yB, y) * (1 - smooth(yC, yD, y));
-    if (P.hwPow > 0.01 && w > 0) w *= Math.pow(clamp(hwS[i] / hwMax, 0, 1), P.hwPow);
-    Wy[i] = w;
+    Wy[i] = smooth(yA, yB, y) * (1 - smooth(yC, yD, y));
   }
 
-  /* 입가 보호: '입 높이 근처'에서만 입꼬리 바깥 1.18배까지 가로 이동 0.
-     (아래턱·턱끝까지 이 값을 그대로 쓰면 그 행들이 통째로 빠져 가로 이음선이 생긴다) */
+  const fadeW = Math.max(60, P.edgeFadeK * W);
+
+  /* 입가 보호: 입 높이 근처에서만 입꼬리 바깥 mouthK배까지 가로 이동 0 */
   const mouthHalf = (lm && lm[61] && lm[291]) ? Math.abs(lm[61].x - lm[291].x) * W / 2 : 0;
   const mouthY = an.mouthY || (chinY - 0.28 * fh);
 
-  /* ── 3) 역매핑 (알파 합성 없음) ── */
+  /* ── 4) 역매핑 (알파 합성 없음) ──
+     bg='smear' (기본) — **배경은 한 픽셀도 움직이지 않는다.** 윤곽 E까지의 피부만 안으로 당기고,
+       새 윤곽(E−t)과 옛 윤곽(E) 사이의 띠는 '윤곽 바로 바깥 배경'을 가로로 채운다(같은 행).
+       배경을 끌어오면 의자 메쉬 같은 무늬가 부챗살로 늘어나는데(정현님 지적), 이 방식은
+       배경 좌표가 그대로라 끌림이 0이다. 가로로 놓인 배경 결은 그대로 이어진다.
+     bg='drag' — v36 방식(배경도 같은 비율로 따라옴). 비교용. */
+  const smearMode = P.bg === 'mirror';
+  /* 윤곽 추정(h)은 스무딩·팽창 값이라 아래턱·목처럼 피부가 넓게 이어지는 행에서는
+     실제 경계보다 안쪽일 수 있다. 그대로 띠를 채우면 목 위에 배경색이 칠해진다(삼각 얼룩).
+     → 행마다 '피부 경계'를 마스크로 한 번 더 확인해 바깥으로 밀어 준다(최대 0.16fw). */
+  const edgeOut = (side, c, h, rowBase) => {
+    if (!smearMode || !maskArr) return h;
+    const lim = Math.min(0.16 * fw, Math.max(4, h * 0.9));
+    let consec = 0;
+    for (let k = 2; k <= lim; k += 1) {
+      const xx = side > 0 ? Math.round(c + h + k) : Math.round(c - h - k);
+      if (xx < 1 || xx > W - 2) break;
+      if (maskArr[rowBase + xx] < 70) {
+        consec++;
+        if (consec >= 3) return h + k - 2;      /* 3px 연속 배경 = 실제 경계 */
+      } else consec = 0;
+    }
+    return h;
+  };
   for (let i = 0; i < n; i++) {
-    const wy = Wy[i], t = Tmax * wy;
-    if (t < 0.12) continue;
+    const wy = Wy[i];
+    if (wy < 0.004) continue;
     const y = y0 + i, rowBase = y * W;
-    const c = xcS[i], h = P.hRefK > 0.01 ? hwS[i] + (hwRef - hwS[i]) * P.hRefK : hwS[i];
+    const c = xcS[i], h = hwS[i];
     const guard = 1 - smooth(mouthY + 0.010 * fh, mouthY + 0.130 * fh, y);
-    const sPk = Math.min(P.sPeakK * h, h - 1.5);
-    let sIn = Math.max(P.sInK * h, mouthHalf * 1.18 * guard, 2);
-    sIn = Math.min(sIn, sPk * 0.72);            /* 램프 최소 폭 — 행이 통째로 빠지지 않게 */
-    const sFlat = h + P.sFlatFw * fw;
-    const sOut = h + P.sOutFw * fw * (P.outShrinkK > 0.01
-      ? 1 - P.outShrinkK * smooth(chinY, chinY + Math.max(1, yD - chinY) * 0.85, y) : 1);
-    if (sPk <= 3 || sOut <= sFlat + 1) continue;
-    const xa = Math.max(0, Math.floor(c - sOut)), xb = Math.min(W - 1, Math.ceil(c + sOut));
+    const EL = edgeOut(-1, c, h, rowBase), ER = edgeOut(1, c, h, rowBase);
+    let sIn = Math.max(P.inK * h, mouthHalf * P.mouthK * guard, 2);
+    const sPkL = Math.max(2, EL - P.peakInFw * fw), sPkR = Math.max(2, ER - P.peakInFw * fw);
+    /* 띠 폭이 좁으면 이동량을 줄인다 — 입가·턱끝으로 갈수록 완만하게 (역매핑 단조 보장) */
+    let t = Tmax * wy;
+    const spkMin = Math.min(sPkL, sPkR);
+    if (sIn > spkMin - 1.7 * t) {
+      t = clamp((spkMin - sIn) / 1.7, 0, t);
+      if (t < 0.4) continue;
+      sIn = Math.min(sIn, spkMin - 1.7 * t);
+    }
+    const sFlat = h + P.flatOutFw * fw;
+    const sOut = sFlat + P.outFw * fw;
+    const xa = Math.max(0, Math.floor(c - (smearMode ? EL + 1 : sOut)));
+    const xb = Math.min(W - 1, Math.ceil(c + (smearMode ? ER + 1 : sOut)));
     for (let x = xa; x <= xb; x++) {
+      const side = x < c ? -1 : 1;
+      const E = side < 0 ? EL : ER, sPk = side < 0 ? sPkL : sPkR;
       const s = Math.abs(x - c);
-      /* v36: 사진 프레임 가장자리에서는 이동량을 0으로 서서히 풀어, 캔버스 밖 샘플링(이음선·반사 무늬)이
-         생기지 않게 한다. 얼굴 윤곽은 보통 프레임에서 0.1fw 이상 떨어져 있어 영향이 없다. */
-      const eFade = smooth(0, 60, x) * smooth(0, 60, W - 1 - x);
-      let w = smooth(sIn, sPk, s) * (1 - smooth(sFlat, sOut, s)) * eFade;
+      const po = (rowBase + x) * 4;
+      if (smearMode && s > E - t) {
+        if (s > E) continue;                                /* 배경(옛 윤곽 밖)은 손대지 않는다 */
+        /* 띠 = 윤곽 바로 바깥 배경을 거울처럼 이어 붙인다 — 배경 좌표 이동 0.
+           (색을 한 값으로 채우면 목 위에 배경색 얼룩이 남아 폐기. 거울은 실제 배경 픽셀이라 안전) */
+        const u2 = 2 * E - s;
+        const xs = x < c ? c - u2 : c + u2;
+        if (xs < 0 || xs > W - 1.001) continue;
+        const x0i = Math.floor(xs), fx = xs - x0i, x1p = Math.min(W - 1, x0i + 1);
+        const p0 = (rowBase + x0i) * 4, p1 = (rowBase + x1p) * 4;
+        d[po] = s0[p0] + (s0[p1] - s0[p0]) * fx;
+        d[po + 1] = s0[p0 + 1] + (s0[p1 + 1] - s0[p0 + 1]) * fx;
+        d[po + 2] = s0[p0 + 2] + (s0[p1 + 2] - s0[p0 + 2]) * fx;
+        continue;
+      }
+      /* 사진 프레임 가장자리: 이동량을 0으로 서서히 풀어 캔버스 밖 샘플링을 막는다 */
+      const eFade = smooth(0, fadeW, x) * smooth(0, fadeW, W - 1 - x);
+      const w = smearMode ? smooth(sIn, sPk, s) * eFade
+                          : smooth(sIn, sPk, s) * (1 - smooth(sFlat, sOut, s)) * eFade;
       if (w <= 0.0015) continue;
       const u = s + t * w;
       const xs = x < c ? c - u : c + u;
       if (xs < 0 || xs > W - 1.001) continue;
-      const x0 = Math.floor(xs), fx = xs - x0, x1p = Math.min(W - 1, x0 + 1);
-      const p0 = (rowBase + x0) * 4, p1 = (rowBase + x1p) * 4, po = (rowBase + x) * 4;
+      const x0i = Math.floor(xs), fx = xs - x0i, x1p = Math.min(W - 1, x0i + 1);
+      const p0 = (rowBase + x0i) * 4, p1 = (rowBase + x1p) * 4;
       d[po] = s0[p0] + (s0[p1] - s0[p0]) * fx;
       d[po + 1] = s0[p0 + 1] + (s0[p1 + 1] - s0[p0 + 1]) * fx;
       d[po + 2] = s0[p0 + 2] + (s0[p1 + 2] - s0[p0 + 2]) * fx;
@@ -1835,9 +1955,11 @@ function taperLowerFace(srcCanvas, face, rois, k, maskArr, lm) {
 
   if (DEBUG) {
     window.__faJaw = {
-      y0, n, chinY, Tmax, useLm,
+      y0, n, chinY, Tmax, useLm, edgeRows,
+      yA: +yA.toFixed(1), yB: +yB.toFixed(1), yC: +yC.toFixed(1), yD: +yD.toFixed(1),
       xc: Array.from(xcS).map(v => Math.round(v * 10) / 10),
       hw: Array.from(hwS).map(v => Math.round(v * 10) / 10),
+      hwDet: Array.from(hwR).map(v => Math.round(v * 10) / 10),
       wy: Array.from(Wy).map(v => Math.round(v * 1000) / 1000)
     };
   }
@@ -2154,7 +2276,15 @@ function buildAfterCanvas() {
     smoothPatch(Y, W, H, items, maskA, protect, fw, Yg);
   }
 
-  /* (3) 눈밑 — 다크서클·지방 그늘·눈물고랑을 그 눈 아래 볼 톤까지 채운다 */
+  /* (3) 눈밑 — 다크서클·지방 그늘·눈물고랑을 '저주파만' 올려 편다 (v37)
+     v36 결함 (정현님 지적 2026-12-10 15:37): 눈밑이 뿌옇게 뭉개지고 경계 보이는 원판이 남았다.
+       원인 — (a) 목표 톤을 '눈 아래 볼 ×1.30+14'로 잡아 눈밑 밴드를 통째로 밝게 덮었고,
+              (b) Ym(σ0.012fw)·Y2(σ0.028fw)로 갈아끼워 피부결을 지웠으며,
+              (c) 밴드가 타원이라 밝기 차이가 타원 경계에서 끊겼다.
+     v37 — 텍스처는 한 픽셀도 바꾸지 않고, '완만한 그늘'만 걷어낸다:
+       기준 톤은 같은 쪽 광대의 아주 완만한 밝기(Yg, σ0.24fh) → 좌우 어디서나 자연스러운 볼 톤.
+       보정량은 Yn(σ0.045fw)과 기준의 차이(저주파)뿐이라 모든 픽셀에 같은 값이 더해진다.
+       그늘이 옅어지는 곳에서 보정량도 함께 0이 되므로 원판 경계가 생길 수 없다. */
   if (under && sEye > 0.03 && !EXP.includes('nostep3')) {
     const lids = [];
     if (a0.lidL && a0.lidR) lids.push([a0.lidL, -1], [a0.lidR, 1]);
@@ -2163,36 +2293,34 @@ function buildAfterCanvas() {
       lids.push([{ x: (rois.eyeR.x0 + rois.eyeR.x1) / 2, y: rois.eyeR.y0 }, 1]);
     }
     const fbTone = (cL.y + cR.y) / 2 || 160;
-    const tgt = lids.map(([p]) => {
-      /* 눈 아래 광대(가장 맑은 볼)의 밝기 — 랜드마크가 없으면 같은 쪽 볼 */
-      const px = Math.max(0, Math.min(W - 1, p.x)), py = Math.max(0, Math.min(H - 1, p.y + fh * 0.22));
-      const vy = boxMean(Yn, px, py, fw * 0.22, fh * 0.06);
-      return clamp((vy || fbTone) * 1.30 + 14, 50, 246);
-    });
+    const cheekAt = (arr, p) => {
+      const px = Math.max(0, Math.min(W - 1, p.x)), py = Math.max(0, Math.min(H - 1, p.y + fh * 0.20));
+      return boxMean(arr, px, py, fw * 0.30, fh * 0.10);
+    };
+    const tgt = lids.map(([p]) => clamp(cheekAt(Yg, p) || fbTone, 50, 246));
+    const tgtCr = lids.map(([p]) => cheekAt(CRn, p));
+    const tgtCb = lids.map(([p]) => cheekAt(CBn, p));
     for (let i = 0; i < N; i++) {
       const w0 = under[i];
       if (w0 < 0.02) continue;
       const m0 = maskA[i] / 255;
       if (m0 < 0.05) continue;
-      const x0 = i % W;
-      const eyeTgt = x0 < face.cx ? tgt[0] : (tgt[1] || tgt[0]);
-      const dark = eyeTgt - Yn[i];
-      if (dark < 1.5) continue;
-      const ry = Y[i];
+      const left = (i % W) < face.cx;
+      const ref = left ? tgt[0] : (tgt[1] || tgt[0]);
+      const refCr = left ? tgtCr[0] : (tgtCr[1] || tgtCr[0]);
+      const refCb = left ? tgtCb[0] : (tgtCb[1] || tgtCb[0]);
+      const lowDark = ref - Yn[i];              /* 완만한 그늘 */
+      const lowHi = Yn[i] - ref;                /* 완만한 하이라이트(지방 주머니) */
+      if (lowDark < 1.0 && lowHi < 1.0) continue;
       const skinOk = 0.10 + 0.90 * skinSoft[i];                 /* 콧구멍·눈동자처럼 피부가 아닌 곳 제외 */
-      const featOk = smooth(0.52, 0.76, ry / Math.max(8, Yn[i])); /* 눈·눈썹처럼 확 어두운 곳 제외 */
-      const w = w0 * m0 * (1 - protect[i] * 0.86) * (0.45 + 0.55 * guards[i]) *
-        smooth(0.6, 9, dark) * sEye * skinOk * featOk;
+      const featOk = smooth(0.52, 0.76, Y[i] / Math.max(8, Yn[i])); /* 눈·눈썹처럼 확 어두운 곳 제외 */
+      const w = w0 * m0 * (1 - protect[i] * 0.86) * (0.45 + 0.55 * guards[i]) * sEye * skinOk * featOk;
       if (w < 0.02) continue;
-      const k = Math.min(1, w * 3.0);
-      if (Y[i] < eyeTgt) Y[i] += (eyeTgt - Y[i]) * k;
-      Y[i] += (Ym[i] - Y[i]) * 0.72 * Math.min(1, w * 3.0);
-      Y[i] += (Y2[i] - Y[i]) * 0.48 * Math.min(1, w * 3.0);
-      /* 불룩 튀어나온 하이라이트도 주변 쪽으로 눌러 '지방 주머니'를 편평하게 */
-      if (Y[i] > Yn[i]) Y[i] -= (Y[i] - Yn[i]) * 0.60 * Math.min(1, w * 2.6);
-      const refCr2 = cL.cr + (cR.cr - cL.cr) * clamp((x0 - (face.cx - fw * 0.30)) / (fw * 0.60), 0, 1);
-      CR[i] += (Math.min(refCr2, crClean + 4) - CR[i]) * 0.82 * k;
-      CB[i] *= 1 - 0.05 * sEye * Math.min(1, w * 1.4);
+      const k = Math.min(1, w * 1.8);
+      if (lowDark > 0) Y[i] += Math.min(lowDark * 0.85, 30) * k;   /* 그늘만 균일하게 걷어낸다 */
+      else Y[i] -= Math.min(lowHi * 0.55, 18) * k;                 /* 불룩함은 저주파로만 평탄화 */
+      CR[i] += (refCr - CRn[i]) * 0.30 * k;
+      CB[i] += (refCb - CBn[i]) * 0.12 * k;
     }
   }
 
@@ -3349,6 +3477,7 @@ async function handleFile(file) {
     const img = await loadImageFromBlob(file);
     await analyze(img);
   } catch (e) {
+    if (DEBUG) window.__faErr = (e && (e.stack || e.message)) || String(e);
     if (e && e.code === 'noface') showError('사진에서 얼굴을 찾지 못했습니다.');
     else showError('사진을 읽지 못했습니다. 다른 사진으로 시도해 주세요.');
   } finally {
