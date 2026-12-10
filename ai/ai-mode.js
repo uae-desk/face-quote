@@ -173,8 +173,9 @@
       .ai-status{margin:9px 0 0;font-size:12px;line-height:1.55;color:#7a6f6a;min-height:1em}
       .ai-status.is-err{color:#a33a3a}
       .ai-note{margin:10px 0 0;font-size:11px;line-height:1.55;color:#8b8078}
-      /* v33: 캔버스 바로 위, 배지·중앙선·핸들 아래 */
-      .ai-overlay{position:absolute;inset:0;width:100%;height:100%;z-index:1;pointer-events:none;
+      /* v33: 캔버스 바로 위, 배지·중앙선·핸들 아래
+         (.compare-frame canvas 규칙보다 명시도가 높아야 z-index가 먹는다) */
+      .compare-frame .ai-overlay{position:absolute;inset:0;width:100%;height:100%;z-index:1;pointer-events:none;
         clip-path:inset(0 0 0 50%);transition:clip-path .18s}
       .ai-busy{position:absolute;inset:0;z-index:6;display:flex;align-items:center;justify-content:center;
         background:rgba(24,20,22,.45);color:#fff;font-size:12.5px;font-weight:700;letter-spacing:-.01em;
@@ -530,8 +531,9 @@
     bx.drawImage(img, 0, 0);
     bx.setTransform(1, 0, 0, 1, 0, 0);
 
-    // 2) 색 맞춤: 배경·옷·머리(피부가 아닌 곳)만 보고 AI 사진의 전체 밝기·색온도를 원본에 맞춘다
+    // 2) 색 맞춤: 밝기·색온도는 배경·옷 기준으로, 색기는 원본 쪽으로 조금 당긴다
     try { toneMatch(buf, before); } catch (_) { /* 실패하면 원본 그대로 */ }
+    try { chromaLock(buf, before, 0.32); } catch (_) { }
 
     const ctx = overlay.getContext('2d');
     ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -550,6 +552,37 @@
     if (r > 150 && g > 110 && b > 90 && mx - mn > 8 && r > g && g > b - 4) return true;
     if (r > 55 && r <= 150 && r >= g && g >= b - 6 && r - b > 12) return true;
     return false;
+  }
+
+  /* v33 — 색기 잠금
+     모델이 '시술과 무관하게' 볼에 붉은 기를 더하거나 입술을 진하게 만드는 경우가 있다.
+     밝기(윤곽·주름·모공 변화)는 AI 것을 그대로 두고, 색기(Cb/Cr)만 원본 쪽으로 w만큼 당긴다.
+     → 같은 조명에서 찍은 전후 사진처럼 보이고, 톤업 시술의 밝기 변화는 살아남는다. */
+  function chromaLock(buf, before, w) {
+    const W = buf.width, H = buf.height;
+    const ctxA = buf.getContext('2d', { willReadFrequently: true });
+    const ia = ctxA.getImageData(0, 0, W, H);
+    const da = ia.data;
+    const ctxB = before.getContext('2d', { willReadFrequently: true });
+    const db = ctxB.getImageData(0, 0, W, H).data;
+    const keep = 1 - w;
+    for (let p = 0; p < da.length; p += 4) {
+      if (da[p + 3] < 8) continue;
+      const ar = da[p], ag = da[p + 1], ab = da[p + 2];
+      const br = db[p], bg = db[p + 1], bb = db[p + 2];
+      const ya = 0.299 * ar + 0.587 * ag + 0.114 * ab;
+      const cba = -0.168736 * ar - 0.331264 * ag + 0.5 * ab;
+      const cra = 0.5 * ar - 0.418688 * ag - 0.081312 * ab;
+      const yb = 0.299 * br + 0.587 * bg + 0.114 * bb; // eslint-disable-line no-unused-vars
+      const cbb = -0.168736 * br - 0.331264 * bg + 0.5 * bb;
+      const crb = 0.5 * br - 0.418688 * bg - 0.081312 * bb;
+      const cb = keep * cba + w * cbb;
+      const cr = keep * cra + w * crb;
+      da[p] = ya + 1.402 * cr;
+      da[p + 1] = ya - 0.344136 * cb - 0.714136 * cr;
+      da[p + 2] = ya + 1.772 * cb;
+    }
+    ctxA.putImageData(ia, 0, 0);
   }
 
   function rgbSample(src, w, h) {

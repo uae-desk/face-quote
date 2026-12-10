@@ -21,8 +21,8 @@ GEMINI_API_STYLE = "generateContent"       # interactions | generateContent (실
 
 # ── 비용 폭탄 방어 ─────────────────────────────────────────────
 FREE_PER_DAY = "1"                         # 방문자 1명(IP)당 하루 무료 횟수 (1인 1회)
-GLOBAL_DAILY_BUDGET = "10"                 # 하루 전체 생성 장수 상한 (선착순 10명)
-DAILY_SPEND_CAP_USD = "0.80"               # 하루 지출 상한(USD) = 10장 × $0.067 ≈ 1,050원
+GLOBAL_DAILY_BUDGET = "20"                 # 하루 전체 생성 장수 상한 (선착순). 실제 지출 상한은 DAILY_SPEND_CAP_USD가 잡는다
+DAILY_SPEND_CAP_USD = "0.80"               # 하루 지출 상한(USD) — 이 값이 실제 안전장치(2.5 Flash 1K 1장 $0.039 기준 약 20장)
 PRICE_PER_IMAGE_USD = "0.039"              # 통계·지출 계산에 쓰는 단가 (2.5 Flash Image 1K 1장)
 MAX_INPUT_BYTES = "2500000"                # 입력 사진 2.5MB
 MAX_BODY_BYTES = "8000000"
