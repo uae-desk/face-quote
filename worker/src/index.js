@@ -240,6 +240,7 @@ export default {
       if (path === '/' || path === '/health') return await handleHealth(request, env);
       if (path === '/api/quota') return await handleQuota(request, env);
       if (path === '/api/stats') return await handleStats(request, env);
+      if (path === '/api/admin/reset-ips' && request.method === 'POST') return await handleAdminResetIps(request, env);
       if (path === '/api/simulate' && request.method === 'POST') return await handleSimulate(request, env);
       if (path === '/api/analyze' && request.method === 'POST') return await handleAnalyze(request, env);
       return fail('not_found', '없는 경로입니다', 404, request, env);
@@ -258,7 +259,7 @@ async function handleHealth(request, env) {
   const stats = await quotaCall(env, '/stats').catch(() => null);
   return json({
     ok: true,
-    version: 'v29',
+    version: 'v33',
     provider: cfg.provider,
     model: cfg.model,
     pricePerImageUsd: cfg.priceUsd,
@@ -293,7 +294,7 @@ async function handleQuota(request, env) {
     analyzeRemaining: ana.remaining,
     analyzeFreePerDay: acfg.freePerDay,
     resetAt: st.resetAt || ana.resetAt || nextResetIso(),
-    version: 'v29'
+    version: 'v33'
   }, 200, request, env);
 }
 
@@ -307,6 +308,18 @@ async function handleStats(request, env) {
   const stats = await quotaCall(env, '/stats');
   return json({ ok: true, day: dayKeyDubai(), ...stats }, 200, request, env);
 }
+/* ── admin: 방문자별 무료 횟수만 초기화 (v33) ───────────────────
+   오늘의 장수·지출 합계는 건드리지 않으므로 전체 상한 장치는 그대로다.
+   테스트·점검 후 방문자가 다시 눌러 볼 수 있게 할 때 쓴다. */
+async function handleAdminResetIps(request, env) {
+  const auth = request.headers.get('Authorization') || '';
+  if (!env.ADMIN_TOKEN || auth !== `Bearer ${env.ADMIN_TOKEN}`) {
+    return fail('unauthorized', '관리자 토큰이 필요합니다', 401, request, env);
+  }
+  const out = await quotaCall(env, '/reset_ips', {});
+  return json({ ok: true, ...out }, 200, request, env);
+}
+
 /* ── simulate ───────────────────────────────────────────────── */
 
 async function handleSimulate(request, env) {

@@ -6,6 +6,12 @@
    2) 선택한 시술이 바꾸는 부위는 1초 만에 눈에 띄게 바꾼다(작은 보정 금지).
    3) 대신 눈·눈썹·코·입술·표정·수염·헤어·옷·배경·각도는 100% 고정한다.
    4) 모델별 프롬프트 관례가 달라도 되도록 영어 1종으로 통일한다(3개 제공자 모두 영어 지시에 강함).
+
+   v33 (2026-12-10) 재구성
+   - 순서를 "무엇을 바꾸는가 → 얼마나 → 무엇을 지키는가"로 바꿨다. 앞에 보존 목록이 길게
+     깔리면 모델이 '거의 그대로' 돌려주는 경향이 있었다(실측: 원본 대비 평균 차이 3/255).
+   - 'Pixel alignment' 항목 추가: 출력이 입력과 픽셀 단위로 겹쳐야 슬라이더 정렬이 정확하다.
+   - 새 붉은 기·잡티·광을 만들지 말 것, 모공·수염 결을 지킬 것을 명시.
    ───────────────────────────────────────────────────────────── */
 
 /** 지원하는 시술 키 (app.js TREATMENTS[].key 와 1:1) */
@@ -87,7 +93,8 @@ const T = {
     effect:
       'restore volume along the fold so its shadow becomes at least 70% lighter: the groove turns into a shallow, soft crease instead of a cut line, ' +
       'and the light on the mid-face runs continuously from the cheek into the upper lip.',
-    avoid: 'Do not add cheek volume, do not lift the mid-face, do not erase the folds completely \u2014 a faint line must remain, and the upper lip must not look puffy.'
+    avoid:
+      'Do not add cheek volume, do not lift the mid-face, do not erase the folds completely \u2014 a faint line must remain, and the upper lip must not look puffy.'
   },
   juvelook: {
     ko: '쥬베룩 볼륨',
@@ -132,7 +139,7 @@ const CONFLICTS = [
     pair: ['eye_fat', 'eye_filler'],
     note:
       'Under-eye: reduce the fat-pad bulge first, and fill ONLY the tear-trough hollow below it. ' +
-      'Do not overfill; the area must not look puffy or \"filled\".'
+      'Do not overfill; the area must not look puffy or "filled".'
   },
   {
     pair: ['shurink', 'thread'],
@@ -150,11 +157,11 @@ const CONFLICTS = [
 
 const INTENSITY_TEXT = {
   subtle:
-    'Apply the change at a conservative, clinically plausible level: about 20-25% of a fully healed result. Someone who knows the person should notice \"they look better rested\", not \"this is retouched\".',
+    'Apply the change at a conservative, clinically plausible level: about 20-25% of a fully healed result. Someone who knows the person should notice "they look better rested", not "this is retouched".',
   normal:
     'Apply a clear, natural result: about 45-60% of a fully healed result. In a before/after side-by-side the treated areas must read as visibly improved, still believable as the same person on the same day.',
   strong:
-    'This is the \"after\" photo of a real clinic case, fully healed: apply the result at 80-95% of what the treatment can achieve. ' +
+    'This is the "after" photo of a real clinic case, fully healed: apply the result at 80-95% of what the treatment can achieve. ' +
     'The difference must be obvious at a glance \u2014 one second, no zooming, no explanation \u2014 exactly like the official before-and-after photos on a Korean dermatology or plastic-surgery website. ' +
     'Go bold on the treated areas: remove the whole bag, lift the whole jawline, smooth the whole wrinkle, clear the whole tone. ' +
     'It must still be a photograph of the same person, not a beauty filter and not a different face.'
@@ -165,152 +172,161 @@ function label(k) {
   return k.replace(/_/g, ' ');
 }
 
+/** 리프팅 계열 — 얼굴 '윤곽'이 실제로 바뀌어야 하는 시술 */
+const LIFT_KEYS = ['ulthera', 'shurink', 'inmode', 'thread'];
+
+/** '측정 가능한 최소 변화' — 이 정도도 안 되면 실패 */
+const MINIMUM = {
+  eye_fat: '- under-eye: the fat bulge and the dark crescent are gone; that strip now matches the cheek brightness (no grey band left).',
+  eye_filler: '- tear trough: the hollow is filled level with the cheek; no groove shadow remains in normal room light.',
+  eye_rejuran: '- under-lash skin: fine crepe lines gone; surface reads dense and even at 100% zoom.',
+  botox3: '- forehead and glabella: every horizontal forehead line and both vertical frown lines are flattened; at rest the skin is smooth, not just softened.',
+  shurink: '- jaw: the jawline is drawn in and up; the soft pad under the chin is smaller and the neck angle sharper.',
+  ulthera: '- lower face: the jawline is a slim V, the jowl beside the mouth is lifted, and the double chin under the jaw is reduced to a flat plane.',
+  inmode: '- submental: the fullness under the chin is visibly smaller and the jaw-to-neck line is a defined edge.',
+  thread: '- outer cheek and jaw: lifted upward; the lower face is narrower and the jaw edge crisp.',
+  filler_naso: '- nasolabial fold: shadow reduced by at least 70%, a faint soft line only.',
+  juvelook: '- mid-face: cheek support restored and skin finer; the hollow beside the nose is shallower.',
+  pico: '- tone: redness and scattered spots cleared across cheeks and nose; the whole face reads 1-1.5 shades brighter and more even.',
+  potenza: '- pores and shallow scars on the cheeks and beside the nose are visibly smaller and flatter.',
+  rejuran: '- dehydration lines and fine creases on the cheeks and lower face are clearly softened; skin looks plumper.',
+  skintox: '- T-zone pores refined and shine cut; the skin looks matte and tight.'
+};
+
 /**
  * @param {object} o
  * @param {string[]} o.treatments  시술 키 배열 (1~5개)
  * @param {'subtle'|'normal'|'strong'} [o.intensity]
- * @param {string} [o.aspectRatio] 출력 비율 (예: '3:4')
+ * @param {string} [o.aspectRatio] 출력 비율 (예: '4:5')
  * @param {boolean} [o.sameFrame]  원본과 같은 프레임/구도 유지 (기본 true)
- * @param {string} [o.locale]      'ko' | 'en' (로그·주석용, 프롬프트는 영어 고정)
  * @returns {string} 영어 편집 프롬프트
  */
-export function buildPrompt({ treatments, intensity = 'strong', aspectRatio = '3:4', sameFrame = true }) {
+export function buildPrompt({ treatments, intensity = 'strong', aspectRatio = '4:5', sameFrame = true }) {
   const keys = [...new Set((treatments || []).filter(k => T[k]))];
   if (!keys.length) throw new Error('no_treatments');
+  const liftSel = keys.filter(k => LIFT_KEYS.includes(k));
 
-  const lines = [];
-  lines.push(
-    'You are a senior retoucher at a Korean dermatology and plastic-surgery clinic, preparing the official \"after\" photo of a before-and-after case.'
-  );
-  lines.push(
-    'Input: one photograph of a real patient. Output: the same photograph, same moment in the same room, after the treatments listed below have fully healed. ' +
-    'It must look like a real clinical result photo \u2014 not a retouched beauty image and not a different person.'
-  );
-  lines.push('');
+  const L = [];
+  const push = (...xs) => xs.forEach(x => L.push(x));
 
-  lines.push('THE CHANGE MUST BE OBVIOUS');
-  lines.push(
-    '- A stranger holding the before and after side by side must see the difference within one second, without being told what to look for, and must find it believable as a real clinic result.'
+  /* ── 0. 역할 ── */
+  push(
+    'You are a senior retoucher at a Korean dermatology and plastic-surgery clinic, preparing the official "after" photo of a before-and-after case.',
+    'Input: one photograph of a real patient. Output: the same photograph, same moment in the same room, same crop, after the treatments listed below have fully healed. ' +
+      'It must look like a real clinical result photo \u2014 not a retouched beauty image and not a different person.',
+    ''
   );
-  lines.push('');
 
-  lines.push('WHAT MUST STAY 100% IDENTICAL (do not redraw any of these)');
-  lines.push(
-    '- Identity: same person, same face, same bone structure, same facial proportions, same age, same ethnicity and skin undertone, same gender presentation. The patient must be instantly recognisable as the same individual.'
-  );
-  lines.push(
-    '- Eyes: same eye shape, size and opening, same eyelid crease, same inner corner, same lash line, same iris colour and pattern, same catchlights, same gaze direction. Only the skin and tissue around the eyes change, exactly as written below.'
-  );
-  lines.push(
-    '- Eyebrows: exactly the same position, height, arch, thickness, shape, hair direction and stray hairs.'
-  );
-  lines.push('- Nose: same length, width, bridge, tip, nostril shape and shadow.');
-  lines.push('- Lips: same shape, thickness, cupid\u2019s bow, corners, colour and the same slight parting.');
-  lines.push(
-    '- Expression: same mouth position (closed stays closed, a smile stays exactly as wide), same cheek position, same jaw position, no new teeth.'
-  );
-  lines.push(
-    '- Facial hair: exactly the same beard, moustache and stubble \u2014 same length, same pattern, same edges, same shadow on the skin.'
-  );
-  lines.push('- Hair: same hairstyle, hairline, parting, volume, flyaways and colour.');
-  lines.push(
-    '- Camera and scene: same framing, crop, zoom, perspective and focal length, same head angle and tilt; same background, same furniture, same clothing and collar, same jewellery, same lighting direction and colour temperature, same white balance, same shadows on the neck and behind the ears.'
-  );
-  lines.push(
-    '- Do not slim, widen, lengthen or shorten the face; do not enlarge the eyes; do not reshape the nose, lips, ears or chin unless written below.'
-  );
-  lines.push(
-    '- Do not add makeup, false lashes, teeth whitening, a tan, a glow or a vignette; do not change body weight, neck width or shoulders.'
-  );
-  lines.push('');
-
-  lines.push('WHAT TO CHANGE (only these areas)');
+  /* ── 1. 무엇을 바꾸는가 (맨 앞) ── */
+  push('CHANGE THESE AREAS — this is the whole point of the image');
   keys.forEach((k, i) => {
     const t = T[k];
-    lines.push(`${i + 1}. ${label(k)} \u2014 area: ${t.zone}. Change: ${t.effect} Do not: ${t.avoid}`);
+    push(`${i + 1}. ${label(k)} \u2014 area: ${t.zone}. Change: ${t.effect} Do not: ${t.avoid}`);
   });
-  lines.push('');
+  push('');
 
   const notes = CONFLICTS.filter(c => c.pair.every(p => keys.includes(p))).map(c => '- ' + c.note);
   if (notes.length) {
-    lines.push('COMBINATION RULES');
-    notes.forEach(n => lines.push(n));
-    lines.push('');
+    push('COMBINATION RULES');
+    notes.forEach(n => push(n));
+    push('');
   }
 
-  /* v29 — 리프팅 계열은 '얼굴 윤곽 자체'가 바뀌어야 한다(이전 버전에서 가장 약했던 부분) */
-  const LIFT_KEYS = ['ulthera', 'shurink', 'inmode', 'thread'];
-  const liftSel = keys.filter(k => LIFT_KEYS.includes(k));
   if (liftSel.length) {
-    lines.push('LOWER-FACE LIFT \u2014 THE SILHOUETTE MUST CHANGE (this is the point of these treatments)');
-    lines.push(
-      '- Compare the face outline, not just the skin: the widest point of the lower face must become narrower than in the original, ' +
-      'roughly 6-10% narrower at the jaw angle on both sides, and the chin-to-neck line must become a clean, sharp angle instead of a soft slope.'
+    push('LOWER-FACE LIFT \u2014 THE SILHOUETTE MUST CHANGE');
+    push(
+      '- Compare the face outline, not just the skin: the widest point of the lower face must become clearly narrower than in the original, ' +
+      'roughly 8-12% narrower at the jaw angle on both sides, and the chin-to-neck line must become a clean, sharp angle instead of a soft slope.'
     );
-    lines.push(
+    push(
+      '- On an image about 900 pixels wide that means the new jaw edge sits roughly 15-25 pixels inside the old one at the jaw angle, on both sides. ' +
+      'If you measure less than that, widen the correction.'
+    );
+    push(
       '- The soft tissue hanging below the jawbone and under the chin (double-chin fullness, jowls beside the mouth) is drawn up and back: in the after photo there is no rounded pad under the chin, ' +
       'no shadow under the jaw, and the jawbone edge reads as one continuous line from the ear to the chin.'
     );
-    lines.push(
+    push(
       '- The cheek mass sits slightly higher and flatter, the nasolabial shadow is lighter, and the mouth corners sit no lower than in the original.'
     );
-    lines.push(
+    push(
       '- This is a contour change, not a blur: keep the same skin texture, the same stubble and the same beard shadow on the jaw, and keep the ears, sideburns and hairline in exactly the same place. ' +
       'The result must look like the same man photographed after a real lifting course \u2014 slimmer, tighter lower face, same face.'
     );
-    /* v32 — 윤곽 '질감'까지 요구한다: 턱각 노치·이중선·배경 끌림은 실패 */
-    lines.push(
+    push(
       '- The new outline is one smooth curve from the ear, past the jaw angle, to the chin: no notch, step, kink or doubled edge anywhere along it, ' +
       'and the skin-to-background edge keeps its natural soft shadow instead of a cut-out or pasted look. ' +
       'Everything behind the face (chair, wall, collar, hair) must stay exactly where it was \u2014 only the face outline moves.'
     );
-    lines.push('');
+    push('');
   }
 
-  lines.push('MEASURABLE MINIMUM (a treated area that still looks like the original is a failed result)');
-  const MINIMUM = {
-    eye_fat: '- under-eye: the fat bulge and the dark crescent are gone; that strip now matches the cheek brightness (no grey band left).',
-    eye_filler: '- tear trough: the hollow is filled level with the cheek; no groove shadow remains in normal room light.',
-    eye_rejuran: '- under-lash skin: fine crepe lines gone; surface reads dense and even at 100% zoom.',
-    botox3: '- forehead and glabella: every horizontal forehead line and both vertical frown lines are flattened; at rest the skin is smooth, not just softened.',
-    shurink: '- jaw: the jawline is drawn in and up; the soft pad under the chin is smaller and the neck angle sharper.',
-    ulthera: '- lower face: the jawline is a slim V, the jowl beside the mouth is lifted, and the double chin under the jaw is reduced to a flat plane.',
-    inmode: '- submental: the fullness under the chin is visibly smaller and the jaw-to-neck line is a defined edge.',
-    thread: '- outer cheek and jaw: lifted upward; the lower face is narrower and the jaw edge crisp.',
-    filler_naso: '- nasolabial fold: shadow reduced by at least 70%, a faint soft line only.',
-    juvelook: '- mid-face: cheek support restored and skin finer; the hollow beside the nose is shallower.',
-    pico: '- tone: redness and scattered spots cleared across cheeks and nose; the whole face reads 1-1.5 shades brighter and more even.',
-    potenza: '- pores and shallow scars on the cheeks and beside the nose are visibly smaller and flatter.',
-    rejuran: '- dehydration lines and fine creases on the cheeks and lower face are clearly softened; skin looks plumper.',
-    skintox: '- T-zone pores refined and shine cut; the skin looks matte and tight.'
-  };
-  keys.forEach(k => { if (MINIMUM[k]) lines.push(MINIMUM[k]); });
-  lines.push('');
+  push('MEASURABLE MINIMUM (a treated area that still looks like the original is a failed result)');
+  keys.forEach(k => { if (MINIMUM[k]) push(MINIMUM[k]); });
+  push('');
 
-  lines.push('HOW MUCH');
-  lines.push(INTENSITY_TEXT[intensity] || INTENSITY_TEXT.strong);
-  lines.push('');
+  push('HOW MUCH');
+  push(INTENSITY_TEXT[intensity] || INTENSITY_TEXT.strong);
+  push(
+    '- Never return the input unchanged. If your result could pass as the untouched photo, you have failed: redo the treated areas at full strength.'
+  );
+  push(
+    '- When in doubt between "too subtle" and "slightly too strong", choose slightly too strong, then check that identity and the crop still hold.'
+  );
+  push('');
 
-  lines.push('FRAMING AND OUTPUT');
-  lines.push(
+  /* ── 2. 무엇을 지키는가 ── */
+  push('KEEP EVERYTHING ELSE EXACTLY AS IT IS');
+  push(
+    '- Identity: same person, same face, same bone structure, same facial proportions, same age, same ethnicity and skin undertone. The patient must be instantly recognisable as the same individual.'
+  );
+  push(
+    '- Eyes: same eye shape, size and opening, same eyelid crease, same inner corner, same lash line, same iris colour and pattern, same catchlights, same gaze direction.'
+  );
+  push('- Eyebrows: exactly the same position, height, arch, thickness, shape, hair direction and stray hairs.');
+  push('- Nose: same length, width, bridge, tip, nostril shape and shadow.');
+  push('- Lips: same shape, thickness, cupid\u2019s bow, corners, colour and the same slight parting.');
+  push('- Expression: same mouth position (closed stays closed), same cheek position, no new teeth.');
+  push(
+    '- Hair and facial hair: same hairstyle, hairline, parting and flyaways; every stubble hair, the grey mix and the patchy pattern on the moustache area, chin and jaw. ' +
+      'Do not blur, smudge, lighten or fill in the stubble, and never let it turn into a grey stain.'
+  );
+  push(
+    '- Camera and scene: same framing, crop, zoom, perspective, head angle and tilt; same background, furniture, clothing and collar, lighting direction, colour temperature, white balance and shadows.'
+  );
+  push(
+    '- Pixel alignment: the output is the same frame at the same size. The pupils, the nostrils, the mouth corners and the outer eye corners must sit at the same pixel position as in the input. ' +
+      'Do not zoom in, zoom out, pan, rotate, crop tighter or add empty space \u2014 the two images must overlay exactly.'
+  );
+  push(
+    '- Skin colour and marks: keep the same tone, the same redness, the same moles, freckles and blemishes exactly where they are. ' +
+      'Do not add new redness, flushing, rashes, veins, shine or spots, and do not remove ones that already exist unless a treatment above says so.'
+  );
+  push('- Skin texture: keep real pores and the fine skin grain at 100% zoom. No airbrushing, no plastic skin, no beauty-filter look, no added glow.');
+  push(
+    '- Do not slim, widen, lengthen or shorten the face, do not enlarge the eyes, do not reshape the nose, lips, ears or chin \u2014 beyond what the listed treatments require.'
+  );
+  push('- Do not add makeup, false lashes, teeth whitening, a tan, a vignette, text, logo or watermark; do not change body weight, neck width or shoulders.');
+  push('');
+
+  /* ── 3. 출력 규격 ── */
+  push('FRAMING AND OUTPUT');
+  push(
     `- Output aspect ratio: ${aspectRatio}. Keep the subject at exactly the same size and position inside the frame; do not zoom, crop, re-frame, mirror or add empty space.`
   );
-  lines.push(
+  push(
     '- Photorealistic, matching the input resolution' +
-      (sameFrame ? ', with exactly the same crop (no zoom, no re-framing)' : '') + '.'
+      (sameFrame ? ', with exactly the same crop (no zoom, no re-framing)' : '') + '. No split screen, no border, no collage.'
   );
-  lines.push(
-    '- Natural skin texture with visible pores; no plastic or airbrushed look, no glow, no vignette, no colour grade, no text, no logo, no watermark, no collage, no border, no split screen.'
-  );
-  lines.push('');
+  push('');
 
-  lines.push('FINAL CHECK (do this silently before returning the image)');
-  lines.push('1. Is every requested change obvious at a glance? If a treated area still looks like the original, apply it more strongly.');
-  lines.push('2. Is every item in the IDENTICAL list unchanged in shape and position? If not, restore it.');
-  lines.push('3. Is any area that no treatment touches changed? Restore it.');
-  lines.push('- If a requested change cannot be applied convincingly, apply less of it rather than inventing detail.');
+  push('FINAL CHECK (do this silently before returning the image)');
+  push('1. Look at the treated areas only: are they obvious at a glance? If a treated area still looks like the original, apply it more strongly and produce the image again.');
+  push('2. Compare jaw, under-eye, forehead and skin tone with the input at thumbnail size: if the two photos look the same, you have not done the job.');
+  push('3. Now check the KEEP list: identity, eyes, brows, nose, lips, hair, clothes, background and crop must be unchanged.');
+  push('- If a requested change cannot be applied convincingly, apply less of it rather than inventing detail.');
 
-  return lines.join('\n');
+  return L.join('\n');
 }
 
 /** 프롬프트에 실제로 반영된 시술만 돌려준다 (응답 meta용) */

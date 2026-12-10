@@ -2,3 +2,4 @@ _test/
 __pycache__/
 *.pyc
 _verify/
+_diag/

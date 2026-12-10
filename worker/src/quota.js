@@ -54,6 +54,7 @@ export class Quota {
     let body = {};
     if (request.method === 'POST') {
       try { body = await request.json(); } catch (_) { body = {}; }
+      if (route === '/reset_ips') return this.#json(await this.#resetIps());
       if (route === '/reserve') return this.#json(await this.#reserve(body));
       if (route === '/refund') return this.#json(await this.#refund(body));
       if (route === '/peek') return this.#json(await this.#peek(body));
@@ -116,6 +117,28 @@ export class Quota {
     st.s = Math.max(0, Math.round((st.s - priceUsd) * 1e6) / 1e6);
     await this.state.storage.put('s', st);
     return { ok: true, remaining: Math.max(0, freePerDay - (st.ip[ip] || 0)), usedTotal: st.t, spendUsd: st.s };
+  }
+
+  /* ── 방문자별 카운터만 초기화 (v33) ────────────────────────────
+     오늘 장수(t)·지출(s)은 그대로 두므로 전체 일일 상한(GLOBAL_DAILY_BUDGET,
+     DAILY_SPEND_CAP_USD)은 계속 살아 있다. IP별 무료 횟수만 0으로 되돌린다. */
+  async #resetIps() {
+    const gen = await this.#load(false);
+    const beforeGen = Object.keys(gen.ip || {}).length;
+    gen.ip = {};
+    await this.state.storage.put('s', gen);
+    const ana = await this.#loadA(false);
+    const beforeAna = Object.keys(ana.ip || {}).length;
+    ana.ip = {};
+    await this.state.storage.put('a', ana);
+    return {
+      ok: true,
+      day: gen.d,
+      genIps: beforeGen,
+      analyzeIps: beforeAna,
+      usedTotal: gen.t,
+      spendUsd: gen.s
+    };
   }
 
   /* ── 비전 분석 카운터 (v29) ───────────────────────────────── */
