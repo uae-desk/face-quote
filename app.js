@@ -1816,7 +1816,10 @@ function taperLowerFace(srcCanvas, face, rois, k, maskArr, lm) {
     const xa = Math.max(0, Math.floor(c - sOut)), xb = Math.min(W - 1, Math.ceil(c + sOut));
     for (let x = xa; x <= xb; x++) {
       const s = Math.abs(x - c);
-      const w = smooth(sIn, sPk, s) * (1 - smooth(sFlat, sOut, s));
+      /* v36: 사진 프레임 가장자리에서는 이동량을 0으로 서서히 풀어, 캔버스 밖 샘플링(이음선·반사 무늬)이
+         생기지 않게 한다. 얼굴 윤곽은 보통 프레임에서 0.1fw 이상 떨어져 있어 영향이 없다. */
+      const eFade = smooth(0, 60, x) * smooth(0, 60, W - 1 - x);
+      let w = smooth(sIn, sPk, s) * (1 - smooth(sFlat, sOut, s)) * eFade;
       if (w <= 0.0015) continue;
       const u = s + t * w;
       const xs = x < c ? c - u : c + u;
