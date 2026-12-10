@@ -1859,6 +1859,79 @@ function warpLowerFace(srcCanvas, face, rois, k, maskArr, lm) {
   return taperLowerFace(srcCanvas, face, rois, k, maskArr, lm);
 }
 
+/* 미간 세로주름(11자) 전용 마무리 (v30 → v34에서 복구)
+   v32 하관 워프 전면 재작성 때 함수 본체가 함께 삭제되었는데 호출부(buildAfterCanvas 8단계)는
+   남아 있어, 시술을 하나라도 고르면 ReferenceError로 drawPreview가 중단됐다.
+   → '시술 후' 캔버스가 비고, applyClip이 실행되지 않아 compare-empty 오버레이(추천 플랜 버튼)가
+   사라지지 않았다. 아래는 v31 보정판(밝히는 폭 18 축소판) 그대로다.
+   방식: 미간 띠의 '그 줄의 맑은 톤'(70퍼센타일)까지 밝기를 끌어올린다 — 세로 주름도, 가로 잔선도
+   같이 메워지고, 어둡게 덮는 일이 없어 얼룩이 생기지 않는다. 눈썹 털은 복원 마스크로 지킨다. */
+function flattenGlabella(canvas, face, rois, k, featC) {
+  const r = rois && rois.glabella;
+  if (!r || k <= 0.03) return canvas;
+  const W = canvas.width, H = canvas.height, N = W * H;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  const img = ctx.getImageData(0, 0, W, H);
+  const d = img.data;
+  const Y = new Float32Array(N);
+  for (let i = 0, p = 0; i < N; i++, p += 4) Y[i] = 0.299 * d[p] + 0.587 * d[p + 1] + 0.114 * d[p + 2];
+  const fd = featC ? featC.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, W, H).data : null;
+  const cx = (r.x0 + r.x1) / 2, cy = (r.y0 + r.y1) / 2;
+  const x0 = Math.max(0, Math.floor(r.x0)), x1 = Math.min(W, Math.ceil(r.x1));
+  const y0 = Math.max(1, Math.floor(r.y0)), y1 = Math.min(H - 1, Math.ceil(r.y1));
+
+  /* 줄마다 '맑은 톤' — 그 줄 밝기의 70퍼센타일(눈썹 털·그늘은 아래쪽에 깔린다) */
+  const tone = new Float32Array(H);
+  const hist = new Uint32Array(256);
+  for (let y = y0; y < y1; y++) {
+    hist.fill(0);
+    let n = 0;
+    for (let x = x0; x < x1; x++) {
+      const i = y * W + x;
+      if (fd && fd[i * 4 + 3] > 140) continue;      /* 눈썹 털 줄은 기준에서 뺀다 */
+      hist[clamp(Y[i] | 0, 0, 255)]++; n++;
+    }
+    let acc = 0, v = 0;
+    const target = n * 0.70;
+    for (; v < 256; v++) { acc += hist[v]; if (acc >= target) break; }
+    tone[y] = v;
+  }
+  /* 세로로 살짝 다듬어 줄 간 단차를 없앤다 */
+  const toneS = new Float32Array(H);
+  for (let y = y0; y < y1; y++) {
+    let s2 = 0, c = 0;
+    for (let k2 = -2; k2 <= 2; k2++) { s2 += tone[clamp(y + k2, 0, H - 1)]; c++; }
+    toneS[y] = s2 / c;
+  }
+
+  const erx = (r.x1 - r.x0), ery = (r.y1 - r.y0);
+  const xa = Math.max(0, Math.floor(cx - erx * 0.5)), xb = Math.min(W, Math.ceil(cx + erx * 0.5) + 1);
+  const ya = Math.max(0, Math.floor(cy - ery * 0.5)), yb = Math.min(H, Math.ceil(cy + ery * 0.5) + 1);
+  const fx0 = erx * 0.30, fy0 = ery * 0.30;   /* 가장자리 페더 */
+  for (let y = ya; y < yb; y++) {
+    const wy = smooth(0, 1, (y - ya) / fy0) * smooth(0, 1, (yb - 1 - y) / fy0);
+    if (wy < 0.01) continue;
+    const tgt = toneS[y];
+    for (let x = xa; x < xb; x++) {
+      const wx = smooth(0, 1, (x - xa) / fx0) * smooth(0, 1, (xb - 1 - x) / fx0);
+      const w0 = wx * wy;
+      if (w0 < 0.01) continue;
+      const i = y * W + x;
+      let w = w0 * k;
+      if (fd) w *= 1 - (fd[i * 4 + 3] / 255) * 0.90;   /* 눈썹 털은 원본 유지 */
+      if (w < 0.01) continue;
+      const gap = tgt - Y[i];
+      if (gap <= 0.4) continue;                        /* 밝히는 방향만 — 어둡게 덮지 않는다 */
+      const delta = Math.min(gap, 18) * w;   /* v31: 밝히는 폭을 줄여 이마에 밝은 얼룩이 지지 않게 */
+      if (delta < 0.15) continue;
+      const p = i * 4;
+      d[p] += delta; d[p + 1] += delta; d[p + 2] += delta;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  return canvas;
+}
+
 function buildAfterCanvas() {
   const t0 = performance.now();
   const src = S.src, lm = S.lm;
