@@ -1666,12 +1666,15 @@ function blur1d(a, sigma) {
   return out;
 }
 
-const JAW35 = {
-  T: 0.042,        /* 턱선 최대 이동량 (얼굴 폭 대비, 한쪽) */
-  yTopK: 0.425,    /* 밴드 위 끝: 이동 0 (턱끝에서 위로) — 귀밑(-0.50)보다 아래 */
-  yRiseK: 0.320,   /* 위 램프 끝: 최대 이동 시작 */
-  yHoldK: 0.100,   /* 유지 구간 아래 끝 */
-  yEndK: 0.005,    /* 이동 0 되는 높이 (턱끝) — 목·어깨는 건드리지 않는다 */
+const JAW36 = {
+  T: 0.072,        /* 턱선 최대 이동량 (얼굴 폭 대비, 한쪽) — v36: 0.042→0.072 (성형 전후처럼 보이게) */
+  yTopK: 0.355,    /* 밴드 위 끝: 이동 0 — 귀·관자놀이를 건드리지 않는다 */
+  yRiseK: 0.265,   /* 위 램프 끝: 최대 이동 시작 */
+  yHoldK: -0.010,  /* v36: 유지 구간 아래 끝 — 턱끝까지 최대 이동을 끌고 내려간다(하단 불룩함의 원인 제거) */
+  yEndK: 0.300,    /* v36: 이동 0 되는 높이 — 턱끝 아래로 길게(급강하 금지) */
+  hwPow: 0.00,     /* v36: 이동량을 그 행 반폭에 비례(^p)시킨다 — 0이면 비활성 */
+  hRefK: 1.00,     /* v36: 가로 띠 기준 폭을 턱각 폭으로 고정하는 정도 (0=그 행 폭, 1=턱각 폭) */
+  outShrinkK: 0.00,/* v36: 턱끝 아래에서 가로 띠를 좁히는 정도(0이면 그대로) */
   sInK: 0.340,     /* 가로 램프 시작 (그 행 반폭 대비) */
   sPeakK: 0.960,   /* 최대 이동 시작 = 턱선 바로 안쪽 */
   sFlatFw: 0.055,  /* 실제 턱선이 랜드마크보다 조금 밖에 있어도 같은 이동량이 되게 */
@@ -1686,7 +1689,7 @@ function taperLowerFace(srcCanvas, face, rois, k, maskArr, lm) {
   const W = srcCanvas.width, H = srcCanvas.height;
   const kk = clamp(k, 0, 1);
   if (kk <= 0.02) return srcCanvas;
-  const P = JAW35;
+  const P = Object.assign({}, JAW36, (DEBUG && window.__jawOverride) || {});
   const fw = face.w, fh = face.h;
   const an = (rois && rois.anchor) || {};
   const chinY = an.chinY || face.bottom || (face.cy + fh * 0.45);
@@ -1767,10 +1770,28 @@ function taperLowerFace(srcCanvas, face, rois, k, maskArr, lm) {
 
   /* ── 2) 이동량 사다리꼴 t(y): 아래·위 모두 smoothstep, 중간은 넓은 유지 구간 ── */
   const Tmax = P.T * fw * kk * (useLm ? 1 : P.simpleK);
+  /* v36 — 세로 프로필: 위 램프 → 유지(yHoldK, 턱끝까지) → 아래로 아주 긴 코사인 감쇠(yEndK).
+     아래 감쇠를 짧게 두면 턱선 하단이 '안으로 들어갔다가 다시 바깥으로 튀어나오는' 불룩함이 생긴다.
+     감쇠 길이를 충분히 길게 잡아 기울기 변화가 한 행에서 꺾이지 않게 한다. */
+  let hwMax = 1;
+  for (let i = 0; i < n; i++) if (hwS[i] > hwMax) hwMax = hwS[i];
+  /* v36 — 가로 띠 기준 폭. 랜드마크 타원은 턱끝으로 갈수록 급히 좁아지는데(얼굴이 잘린
+     근접 사진에서는 턱끝 추정이 실제보다 위에 잡힌다), 그 좁아짐을 그대로 쓰면 턱선 하단에서
+     이동량이 실제 피부 경계에 미치지 못해 '위만 들어가고 아래는 그대로' = 하단 불룩함이 된다.
+     → 띠의 기준 폭은 턱각(턱끝-0.20fh) 행의 폭을 쓰고(hRefK=1), 세로 프로필로만 양을 줄인다. */
+  let hwRef = hwMax;
+  {
+    const iRef = clamp(Math.round((chinY - 0.20 * fh) - y0), 0, n - 1);
+    let m2 = 0;
+    for (let i = Math.max(0, iRef - 4); i <= Math.min(n - 1, iRef + 4); i++) if (hwS[i] > m2) m2 = hwS[i];
+    hwRef = m2 || hwMax;
+  }
   const Wy = new Float32Array(n);
   for (let i = 0; i < n; i++) {
     const y = y0 + i;
-    Wy[i] = smooth(yA, yB, y) * (1 - smooth(yC, yD, y));
+    let w = smooth(yA, yB, y) * (1 - smooth(yC, yD, y));
+    if (P.hwPow > 0.01 && w > 0) w *= Math.pow(clamp(hwS[i] / hwMax, 0, 1), P.hwPow);
+    Wy[i] = w;
   }
 
   /* 입가 보호: '입 높이 근처'에서만 입꼬리 바깥 1.18배까지 가로 이동 0.
@@ -1783,13 +1804,14 @@ function taperLowerFace(srcCanvas, face, rois, k, maskArr, lm) {
     const wy = Wy[i], t = Tmax * wy;
     if (t < 0.12) continue;
     const y = y0 + i, rowBase = y * W;
-    const c = xcS[i], h = hwS[i];
+    const c = xcS[i], h = P.hRefK > 0.01 ? hwS[i] + (hwRef - hwS[i]) * P.hRefK : hwS[i];
     const guard = 1 - smooth(mouthY + 0.010 * fh, mouthY + 0.130 * fh, y);
     const sPk = Math.min(P.sPeakK * h, h - 1.5);
     let sIn = Math.max(P.sInK * h, mouthHalf * 1.18 * guard, 2);
     sIn = Math.min(sIn, sPk * 0.72);            /* 램프 최소 폭 — 행이 통째로 빠지지 않게 */
     const sFlat = h + P.sFlatFw * fw;
-    const sOut = h + P.sOutFw * fw;
+    const sOut = h + P.sOutFw * fw * (P.outShrinkK > 0.01
+      ? 1 - P.outShrinkK * smooth(chinY, chinY + Math.max(1, yD - chinY) * 0.85, y) : 1);
     if (sPk <= 3 || sOut <= sFlat + 1) continue;
     const xa = Math.max(0, Math.floor(c - sOut)), xb = Math.min(W - 1, Math.ceil(c + sOut));
     for (let x = xa; x <= xb; x++) {
@@ -1992,11 +2014,11 @@ function buildAfterCanvas() {
   const GAMMA = 1 / 1.11;
   const GLUT = new Float32Array(256);
   for (let v = 0; v < 256; v++) GLUT[v] = 255 * Math.pow(Math.max(4, v) / 255, GAMMA);
-  const kBright = clamp((0.05 + 0.95 * Math.max(sSkin, sTone * 0.9)) * 1.15, 0, 0.98); /* 밝기 — 피부 시술만 */
+  const kBright = clamp((0.05 + 0.95 * Math.max(sSkin, sTone * 0.9)) * 1.18, 0, 0.98); /* 밝기 — 피부 시술만 (v36: 1.15→1.18) */
   const kTex  = clamp((0.08 + 0.92 * Math.max(sSkin, A.tex, sPore)) * 1.12, 0, 0.99);     /* 결·모공 */
-  const kSpot = clamp(0.12 + 0.86 * Math.max(sSkin, sTone), 0, 0.95);                     /* 잡티 */
+  const kSpot = clamp(0.14 + 0.92 * Math.max(sSkin, sTone), 0, 0.95);                     /* 잡티 */
   const kRedB = clamp((0.35 + 0.55 * A.red) * 1.12, 0, 1);                                 /* 국소 붉은 얼룩 */
-  const kRedT = clamp((0.10 + 0.85 * Math.max(sSkin, sTone)) * 1.12, 0, 1);                /* 전체 붉은기 */
+  const kRedT = clamp((0.10 + 0.85 * Math.max(sSkin, sTone)) * 1.18, 0, 1);                /* 전체 붉은기 (v36: 1.12→1.18) */
 
   /* (1) 피부 본처리 — 밝기·결·색.
      v31: 피부 시술군(피코·스킨보톡스·리쥬란·쥬베룩·포텐자)이 없으면 아예 돌지 않는다.
@@ -2025,7 +2047,7 @@ function buildAfterCanvas() {
     const hw2 = 0.25 + 0.75 * hw;
     /* 수염이 있는 자리에서는 '결 블러'를 멈춘다 — 보톡스·피코를 같이 골라도
        콧수염·턱수염이 회색으로 번지지 않게. 밝기만 살짝 올리고 대비는 보존. */
-    const texBeard = 1 - 0.86 * bd;
+    const texBeard = 1 - 0.92 * bd;
 
     let ny = y;
     /* (a) 밝기 — 감마로 들고, 밝은 하이라이트는 건드리지 않는다 */
@@ -2063,13 +2085,13 @@ function buildAfterCanvas() {
     if (sTone > 0.04) {
       const dcr = CR[i] - CRn[i], dcb = CB[i] - CBn[i];
       const kk = w * (0.30 + 0.55 * sTone) * dotK * (1 - 0.62 * bd);
-      CR[i] -= dcr * kk * 0.85;
-      CB[i] -= dcb * kk * 0.7;
+      CR[i] -= dcr * kk * 0.95;
+      CB[i] -= dcb * kk * 0.80;
     }
   }
 
   /* (2) 주름·미간·눈가·팔자 — 어두운 선만 올려 펴기 (간이 모드도 동일) */
-  const kL = clamp(0.92 + 0.32 * Math.max(A.wrinkle, A.tex, A.tone, A.fold, A.pore), 0, 1.3);
+  const kL = clamp(1.00 + 0.38 * Math.max(A.wrinkle, A.tex, A.tone, A.fold, A.pore), 0, 1.45);
   /* 이마는 랜드마크 10번이 머리카락까지 잡혀 ROI가 위로 뜰 수 있다 → 눈썹 기준으로 다시 잡는다 */
   const browY = (rois.anchor && rois.anchor.browY) || (face.cy - fh * 0.15);
   const foreBand = {
@@ -2081,10 +2103,10 @@ function buildAfterCanvas() {
      v30은 피부 시술 하나만 골라도 눈가·팔자·입가까지 같이 펴서
      '고른 적 없는 부위'가 변했다. */
   if (A.wrinkle > 0) {                                  /* 보톡스: 이마·미간·눈가 */
-    lineItems.push({ r: foreBand, axis: 'v', kx: 1.10, ky: 1.10, k: 1.18 * kL });
-    lineItems.push({ r: rois.glabella, axis: 'h', kx: 1.60, ky: 1.55, k: 1.20 * kL });
-    lineItems.push({ r: rois.crowL, axis: 'b', kx: 1.60, ky: 1.60, k: 1.0 * kL });
-    lineItems.push({ r: rois.crowR, axis: 'b', kx: 1.60, ky: 1.60, k: 1.0 * kL });
+    lineItems.push({ r: foreBand, axis: 'v', kx: 1.10, ky: 1.10, k: 1.36 * kL });
+    lineItems.push({ r: rois.glabella, axis: 'h', kx: 1.60, ky: 1.55, k: 1.38 * kL });
+    lineItems.push({ r: rois.crowL, axis: 'b', kx: 1.60, ky: 1.60, k: 1.15 * kL });
+    lineItems.push({ r: rois.crowR, axis: 'b', kx: 1.60, ky: 1.60, k: 1.15 * kL });
   }
   if (sSkin > 0.30) {                                   /* 피부 시술: 얼굴 전체 잔주름 */
     lineItems.push({ r: foreBand, axis: 'v', kx: 1.05, ky: 1.05, k: 0.95 * kL });
@@ -2096,26 +2118,26 @@ function buildAfterCanvas() {
   }
   /* 팔자 깊은 골 — 필러·쥬베룩이 고르면 한 번 더 강하게 편다 */
   if (sFold > 0.05) {
-    lineItems.push({ r: rois.nasoL, axis: 'b', kx: 1.30, ky: 1.38, k: 1.05 * sFold });
-    lineItems.push({ r: rois.nasoR, axis: 'b', kx: 1.30, ky: 1.38, k: 1.05 * sFold });
+    lineItems.push({ r: rois.nasoL, axis: 'b', kx: 1.30, ky: 1.38, k: 1.30 * sFold });
+    lineItems.push({ r: rois.nasoR, axis: 'b', kx: 1.30, ky: 1.38, k: 1.30 * sFold });
   }
   if (!EXP.includes('nostep2')) softenLines(Y, W, H, lineItems, maskA, protect, fw, Yg);
 
   /* (2b) 보톡스 — 이마·미간·눈가가 '매끈해졌다'가 보이도록 영역 평탄화 */
   if (A.wrinkle > 0 && !EXP.includes('nostep2b')) {
     smoothPatch(Y, W, H, [
-      { r: foreBand, kx: 1.20, ky: 1.26, k: 0.9, lift: 3 },
-      { r: rois.glabella, kx: 1.65, ky: 1.70, k: 1.0, lift: 0 },
-      { r: rois.crowL, kx: 1.65, ky: 1.65, k: 0.9, lift: 4 },
-      { r: rois.crowR, kx: 1.65, ky: 1.65, k: 0.9, lift: 4 }
+      { r: foreBand, kx: 1.20, ky: 1.26, k: 1.0, lift: 4 },
+      { r: rois.glabella, kx: 1.65, ky: 1.70, k: 1.12, lift: 0 },
+      { r: rois.crowL, kx: 1.65, ky: 1.65, k: 1.0, lift: 5 },
+      { r: rois.crowR, kx: 1.65, ky: 1.65, k: 1.0, lift: 5 }
     ], maskA, protect, fw, Yg, 0.055);
   }
 
   /* (2c) 팔자·볼 — 필러·쥬베룩·인모드. 골을 '채운' 느낌: 국소를 밝게 + 평탄하게 */
   if (sFold > 0.05 && !EXP.includes('nostep2c')) {
     smoothPatch(Y, W, H, [
-      { r: rois.nasoL, kx: 1.35, ky: 1.45, k: 0.95 * sFold, lift: 6 * sFold },
-      { r: rois.nasoR, kx: 1.35, ky: 1.45, k: 0.95 * sFold, lift: 6 * sFold }
+      { r: rois.nasoL, kx: 1.35, ky: 1.45, k: 1.0 * sFold, lift: 10 * sFold },
+      { r: rois.nasoR, kx: 1.35, ky: 1.45, k: 1.0 * sFold, lift: 10 * sFold }
     ], maskA, protect, fw, Yg);
   }
 
@@ -2142,7 +2164,7 @@ function buildAfterCanvas() {
       /* 눈 아래 광대(가장 맑은 볼)의 밝기 — 랜드마크가 없으면 같은 쪽 볼 */
       const px = Math.max(0, Math.min(W - 1, p.x)), py = Math.max(0, Math.min(H - 1, p.y + fh * 0.22));
       const vy = boxMean(Yn, px, py, fw * 0.22, fh * 0.06);
-      return clamp((vy || fbTone) * 1.18 + 10, 50, 244);
+      return clamp((vy || fbTone) * 1.30 + 14, 50, 246);
     });
     for (let i = 0; i < N; i++) {
       const w0 = under[i];
@@ -2159,14 +2181,14 @@ function buildAfterCanvas() {
       const w = w0 * m0 * (1 - protect[i] * 0.86) * (0.45 + 0.55 * guards[i]) *
         smooth(0.6, 9, dark) * sEye * skinOk * featOk;
       if (w < 0.02) continue;
-      const k = Math.min(1, w * 2.5);
+      const k = Math.min(1, w * 3.0);
       if (Y[i] < eyeTgt) Y[i] += (eyeTgt - Y[i]) * k;
-      Y[i] += (Ym[i] - Y[i]) * 0.72 * Math.min(1, w * 2.5);
-      Y[i] += (Y2[i] - Y[i]) * 0.48 * Math.min(1, w * 2.5);
+      Y[i] += (Ym[i] - Y[i]) * 0.72 * Math.min(1, w * 3.0);
+      Y[i] += (Y2[i] - Y[i]) * 0.48 * Math.min(1, w * 3.0);
       /* 불룩 튀어나온 하이라이트도 주변 쪽으로 눌러 '지방 주머니'를 편평하게 */
-      if (Y[i] > Yn[i]) Y[i] -= (Y[i] - Yn[i]) * 0.55 * Math.min(1, w * 2.2);
+      if (Y[i] > Yn[i]) Y[i] -= (Y[i] - Yn[i]) * 0.60 * Math.min(1, w * 2.6);
       const refCr2 = cL.cr + (cR.cr - cL.cr) * clamp((x0 - (face.cx - fw * 0.30)) / (fw * 0.60), 0, 1);
-      CR[i] += (Math.min(refCr2, crClean + 4) - CR[i]) * 0.65 * k;
+      CR[i] += (Math.min(refCr2, crClean + 4) - CR[i]) * 0.82 * k;
       CB[i] *= 1 - 0.05 * sEye * Math.min(1, w * 1.4);
     }
   }
@@ -2264,7 +2286,7 @@ function buildAfterCanvas() {
     const soft = maskCompose(bloom, maskSoftC);
     ctx.save();
     ctx.globalCompositeOperation = 'screen';
-    ctx.globalAlpha = 0.05 + 0.06 * A.skinTx;
+    ctx.globalAlpha = 0.05 + 0.065 * A.skinTx;
     ctx.drawImage(soft, 0, 0);
     ctx.restore();
   }
@@ -2328,6 +2350,8 @@ function afterCanvas() {
   if (DEBUG) {
     window.__faDebug = window.__faDebug || {};
     window.__faDebug.buildMs = Math.round(performance.now() - t0);
+    /* 점검용 — 파라미터 바꿔 다시 그리기 */
+    window.__faRebuild = () => { S.afterCache = null; S.afterKey = ''; return afterCanvas(); };
   }
   return S.afterCache;
 }
