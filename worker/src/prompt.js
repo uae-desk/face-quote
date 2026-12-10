@@ -258,6 +258,12 @@ export function buildPrompt({ treatments, intensity = 'strong', aspectRatio = '3
       '- This is a contour change, not a blur: keep the same skin texture, the same stubble and the same beard shadow on the jaw, and keep the ears, sideburns and hairline in exactly the same place. ' +
       'The result must look like the same man photographed after a real lifting course \u2014 slimmer, tighter lower face, same face.'
     );
+    /* v32 — 윤곽 '질감'까지 요구한다: 턱각 노치·이중선·배경 끌림은 실패 */
+    lines.push(
+      '- The new outline is one smooth curve from the ear, past the jaw angle, to the chin: no notch, step, kink or doubled edge anywhere along it, ' +
+      'and the skin-to-background edge keeps its natural soft shadow instead of a cut-out or pasted look. ' +
+      'Everything behind the face (chair, wall, collar, hair) must stay exactly where it was \u2014 only the face outline moves.'
+    );
     lines.push('');
   }
 
