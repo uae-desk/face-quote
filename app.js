@@ -2312,7 +2312,7 @@ function drawPreview() {
   const frame = els.compareFrame;
   const rectF = frame.getBoundingClientRect();
   const cssW = Math.max(240, rectF.width || 360);
-  const aspect = cssW / Math.max(1, rectF.height || cssW * (3.4 / 3));
+  const aspect = cssW / Math.max(1, rectF.height || cssW * (5 / 4));
   const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
   const cw = Math.round(cssW * dpr);
   const chh = Math.round(cw / aspect);
@@ -2402,6 +2402,15 @@ function applyClip() {
     : v <= 2 ? '원본 사진 · 탭하면 시술 후' : '비포 · 애프터';
   els.viewChip.classList.add('show');
 }
+
+/* v33 — AI 시뮬레이션이 '화면에 보이는 것과 같은 얼굴 크롭'을 원본 해상도에서
+   다시 잘라 보낼 수 있게 노출한다(2D 파이프라인은 그대로). */
+window.FACE_QUOTE_HIRES = () => {
+  if (!S.src || !S.face) return null;
+  const r = els.compareFrame.getBoundingClientRect();
+  const aspect = r.width && r.height ? r.width / r.height : 4 / 5;
+  return { src: S.src, crop: faceCrop(S.src, S.face, aspect) };
+};
 function animateClip(to) {
   const from = S.clip;
   if (Math.abs(to - from) < 1) { applyClip(); return; }
